@@ -1,0 +1,27 @@
+# .NET build & test artifacts
+bin/
+obj/
+*.user
+*.suo
+TestResults/
+
+# Runtime data & SQLite databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+api/data/*.db*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

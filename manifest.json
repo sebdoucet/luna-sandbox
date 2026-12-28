@@ -1,0 +1,90 @@
+{
+  "id": "sandbox",
+  "name": "Sandbox & Terminals",
+  "version": "0.1.0",
+  "description": "Docker-backed isolated development sandboxes, container lifecycle, and interactive PTY terminal sessions.",
+  "autoStart": true,
+  "capabilities": ["http", "sse", "bus-client", "bus-logs"],
+
+  "routing": {
+    "prefixes": ["/api/sandboxes"],
+    "priority": 100,
+    "streaming": true,
+    "timeoutSeconds": 300
+  },
+
+  "health": {
+    "path": "/api/sandboxes/health",
+    "intervalSeconds": 10,
+    "timeoutSeconds": 3,
+    "startupTimeoutSeconds": 30
+  },
+
+  "local": {
+    "command": "./api/LunaSandboxApi",
+    "args": [],
+    "workingDir": ".",
+    "preferredPort": 5090,
+    "portBinding": {
+      "envVar": "ASPNETCORE_URLS",
+      "template": "http://127.0.0.1:{port}"
+    },
+    "useDockerGroup": true,
+    "env": {
+      "Sandbox__DatabasePath": "{dataDir}/sandbox.db",
+      "Sandbox__DockerContextRoot": "{moduleDir}",
+      "Sandbox__BasePort": "7681"
+    }
+  },
+
+  "kubernetes": {
+    "image": "luna/sandbox-api:0.1.0",
+    "containerPort": 8080,
+    "defaultReplicas": 1,
+    "minReplicas": 0,
+    "maxReplicas": 2,
+    "resources": {
+      "requests": { "cpu": "150m", "memory": "192Mi" },
+      "limits": { "cpu": "1000m", "memory": "1Gi" }
+    },
+    "volumes": [
+      { "name": "sandbox-data", "mountPath": "/app/data", "pvcSize": "1Gi" }
+    ],
+    "env": {
+      "Sandbox__DatabasePath": "/app/data/sandbox.db"
+    }
+  },
+
+  "bus": {
+    "exchanges": ["shell.events", "sandbox.signals", "observability.logs", "observability.control"],
+    "publishes": ["logs.sandbox.*", "sandbox.session.*", "sandbox.signal.*"],
+    "subscribes": ["logs.sandbox.set-level"]
+  },
+
+  "settingsSchema": [
+    {
+      "key": "Sandbox__DatabasePath",
+      "label": "SQLite Database Path",
+      "type": "string",
+      "scope": "local",
+      "default": "{dataDir}/sandbox.db",
+      "description": "Path to sandbox.db."
+    },
+    {
+      "key": "Sandbox__DockerContextRoot",
+      "label": "Docker Context Root",
+      "type": "string",
+      "scope": "local",
+      "default": "{moduleDir}",
+      "description": "Directory containing docker/ and terminal-bridge/ assets."
+    },
+    {
+      "key": "Sandbox__BasePort",
+      "label": "Base Terminal Bridge Port",
+      "type": "number",
+      "scope": "local",
+      "default": "7681",
+      "description": "Starting host port allocated for sandbox terminal bridges."
+    }
+  ]
+}
