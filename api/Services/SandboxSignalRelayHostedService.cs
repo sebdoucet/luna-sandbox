@@ -38,7 +38,7 @@ public sealed class SandboxSignalRelayHostedService(
     ISandboxSignalStore signalStore,
     ILunaBusClient busClient,
     ILogger<SandboxSignalRelayHostedService> logger,
-    IDockerClientRepository? docker = null) : BackgroundService, ISandboxSignalRelayCoordinator
+    ISandboxBridgeClient? bridgeClient = null) : BackgroundService, ISandboxSignalRelayCoordinator
 {
     private sealed class WorkspaceRelayHandle
     {
@@ -269,11 +269,9 @@ public sealed class SandboxSignalRelayHostedService(
         {
             try
             {
-                var adminToken = runtimeState.GetBridgeAdminToken(handle.WorkspaceId);
-                if (string.IsNullOrWhiteSpace(adminToken) && docker is not null)
-                {
-                    adminToken = await TryRecoverBridgeAdminTokenAsync(handle.WorkspaceId, ct);
-                }
+                var adminToken = bridgeClient is not null
+                    ? await bridgeClient.GetOrRecoverAdminTokenAsync(handle.WorkspaceId, ct)
+                    : runtimeState.GetBridgeAdminToken(handle.WorkspaceId);
                 var statusCode = await bridge.StreamSignalsAsync(
                     handle.TerminalPort,
                     handle.LastSeq,
@@ -291,9 +289,9 @@ public sealed class SandboxSignalRelayHostedService(
                     },
                     ct);
 
-                if (statusCode == HttpStatusCode.Forbidden && docker is not null)
+                if (statusCode == HttpStatusCode.Forbidden && bridgeClient is not null)
                 {
-                    var recovered = await TryRecoverBridgeAdminTokenAsync(handle.WorkspaceId, ct);
+                    var recovered = await bridgeClient.TryRecoverAdminTokenFromDockerAsync(handle.WorkspaceId, ct);
                     if (!string.IsNullOrWhiteSpace(recovered) && !string.Equals(recovered, adminToken, StringComparison.Ordinal))
                     {
                         backoffMs = 500;
@@ -441,40 +439,6 @@ public sealed class SandboxSignalRelayHostedService(
         await SyncSessionGatesAsync(workspaceId, sessionId, CancellationToken.None);
         var state = spamManager.GetSessionState(workspaceId, sessionId, queueHub.GetQueueDepth(workspaceId, sessionId));
         await PublishGateChangedAsync(workspaceId, state, CancellationToken.None);
-    }
-
-    private async Task<string?> TryRecoverBridgeAdminTokenAsync(string workspaceId, CancellationToken ct)
-    {
-        if (docker is null) return null;
-        try
-        {
-            var containerName = Pipelines.Operations.Shared.SandboxHelpers.GetContainerName(workspaceId);
-            var inspect = await docker.RunAsync(
-                ["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", containerName],
-                null,
-                ct);
-            if (inspect.ExitCode != 0 || string.IsNullOrWhiteSpace(inspect.Output)) return null;
-
-            const string prefix = "LUNA_BRIDGE_ADMIN_TOKEN=";
-            foreach (var rawLine in inspect.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var line = rawLine.Trim();
-                if (line.StartsWith(prefix, StringComparison.Ordinal))
-                {
-                    var token = line[prefix.Length..].Trim();
-                    if (!string.IsNullOrEmpty(token))
-                    {
-                        runtimeState.SetBridgeAdminToken(workspaceId, token);
-                        return token;
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // Best effort
-        }
-        return null;
     }
 
     private static bool IsAiCommand(string? command, string? sessionName)

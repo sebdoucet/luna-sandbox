@@ -17,6 +17,18 @@ public static class SandboxMappingExtensions
     public static SandboxProxyConfig FromDto(this SandboxProxyConfigDto dto) =>
         new(dto.Enabled, dto.HttpProxy, dto.HttpsProxy, dto.NoProxy);
 
+    public static SandboxWorktreesConfigDto ToDto(this SandboxWorktreesConfig model) => new(
+        DefaultWorktree: model.DefaultWorktree,
+        WorktreesMountMode: model.WorktreesMountMode,
+        HostWorktreesPath: model.HostWorktreesPath,
+        BootstrapCommand: model.BootstrapCommand);
+
+    public static SandboxWorktreesConfig FromDto(this SandboxWorktreesConfigDto dto) => new(
+        DefaultWorktree: dto.DefaultWorktree,
+        WorktreesMountMode: dto.WorktreesMountMode,
+        HostWorktreesPath: dto.HostWorktreesPath,
+        BootstrapCommand: dto.BootstrapCommand);
+
     public static SandboxRuntimeConfigDto ToDto(this SandboxRuntimeConfig model) => new(
         WorkspaceId: model.WorkspaceId,
         WorkspaceName: model.WorkspaceName,
@@ -27,7 +39,9 @@ public static class SandboxMappingExtensions
         Features: model.Features.ToDto(),
         Proxy: model.Proxy.ToDto(),
         TerminalPort: model.TerminalPort,
-        ExtraEnv: model.ExtraEnv);
+        ExtraEnv: model.ExtraEnv,
+        Worktrees: model.Worktrees?.ToDto(),
+        RootFolders: model.RootFolders);
 
     public static SandboxRuntimeConfig FromDto(this SandboxRuntimeConfigDto dto) => new(
         WorkspaceId: dto.WorkspaceId,
@@ -39,7 +53,9 @@ public static class SandboxMappingExtensions
         Features: dto.Features?.FromDto() ?? new SandboxFeatures(),
         Proxy: dto.Proxy?.FromDto() ?? new SandboxProxyConfig(),
         TerminalPort: dto.TerminalPort,
-        ExtraEnv: dto.ExtraEnv);
+        ExtraEnv: dto.ExtraEnv,
+        Worktrees: dto.Worktrees?.FromDto(),
+        RootFolders: dto.RootFolders);
 
     public static SandboxRuntimeStatusDto ToDto(this SandboxRuntimeStatus model) => new(
         WorkspaceId: model.WorkspaceId,
@@ -53,7 +69,12 @@ public static class SandboxMappingExtensions
         LastLog: model.LastLog,
         LastBuiltAtUtc: model.LastBuiltAtUtc,
         LastStartedAtUtc: model.LastStartedAtUtc,
-        UpdatedAtUtc: model.UpdatedAtUtc);
+        UpdatedAtUtc: model.UpdatedAtUtc,
+        FsSupported: model.FsSupported,
+        WorktreesSupported: model.WorktreesSupported,
+        BridgeVersion: model.BridgeVersion,
+        BridgeUpgradeRequired: model.BridgeUpgradeRequired,
+        WorktreesDir: model.WorktreesDir);
 
     public static AiFacetDescriptorDto ToDto(this AiFacetDescriptor model) => new(
         Id: model.Id,
@@ -90,7 +111,8 @@ public static class SandboxMappingExtensions
         WorkitemId: record.WorkitemId,
         Title: record.Title,
         Status: record.Status,
-        CreatedAt: record.CreatedAt);
+        CreatedAt: record.CreatedAt,
+        WorktreeId: record.WorktreeId);
 
     public static SessionGroupRecord FromDto(this SessionGroupDto dto, string workspaceId) => new(
         Id: dto.Id,
@@ -99,10 +121,73 @@ public static class SandboxMappingExtensions
         WorkitemId: dto.WorkitemId,
         Title: dto.Title,
         Status: dto.Status,
-        CreatedAt: dto.CreatedAt);
+        CreatedAt: dto.CreatedAt,
+        WorktreeId: dto.WorktreeId);
 
     public static SessionGroupingMetadataDto ToDto(this SessionGroupingMetadata model) => new(
         Folder: model.Folder,
         UmbrellaId: model.UmbrellaId,
         Context: model.Context?.ToDto());
+
+    public static SandboxWorktreeRepoStateDto ToDto(this WorktreeRepoStateRecord model) => new(
+        RepoPath: model.RepoPath,
+        Name: model.Name,
+        Branch: model.Branch,
+        BaseBranch: model.BaseBranch,
+        IsGitRepo: model.IsGitRepo,
+        HasRemote: model.HasRemote,
+        IsDirty: model.IsDirty,
+        ChangedFilesCount: model.ChangedFilesCount,
+        AheadCount: model.AheadCount,
+        BehindCount: model.BehindCount,
+        Error: model.Error);
+
+    public static WorktreeRepoStateRecord FromDto(this SandboxWorktreeRepoStateDto dto) => new(
+        RepoPath: dto.RepoPath,
+        Name: dto.Name,
+        Branch: dto.Branch,
+        BaseBranch: dto.BaseBranch,
+        IsGitRepo: dto.IsGitRepo,
+        HasRemote: dto.HasRemote,
+        IsDirty: dto.IsDirty,
+        ChangedFilesCount: dto.ChangedFilesCount,
+        AheadCount: dto.AheadCount,
+        BehindCount: dto.BehindCount,
+        Error: dto.Error);
+
+    public static SandboxWorktreeDto ToDto(this PersistedWorktreeRecord record, string? statusOverride = null) => new(
+        Id: record.WorktreeId,
+        Name: record.Name,
+        Kind: record.Kind,
+        Path: record.ContainerPath,
+        Branch: record.Branch,
+        BaseBranch: record.BaseBranch,
+        WorkitemId: record.WorkitemId,
+        Status: statusOverride ?? record.Status,
+        ModifiedReposCount: record.ModifiedReposCount,
+        ChangedFilesCount: record.ChangedFilesCount,
+        CreatedAt: record.CreatedAt,
+        Repos: record.Repos.Select(r => r.ToDto()).ToList());
+
+    public static PersistedWorktreeRecord FromDto(this SandboxWorktreeDto dto, string workspaceId, string? updatedAt = null)
+    {
+        var nowIso = updatedAt ?? DateTime.UtcNow.ToString("O");
+        return new PersistedWorktreeRecord(
+            WorkspaceId: workspaceId.Trim().ToLowerInvariant(),
+            WorktreeId: dto.Id,
+            Name: dto.Name,
+            Kind: string.IsNullOrWhiteSpace(dto.Kind) ? "standalone" : dto.Kind,
+            Branch: string.IsNullOrWhiteSpace(dto.Branch) ? "main" : dto.Branch,
+            BaseBranch: string.IsNullOrWhiteSpace(dto.BaseBranch) ? "main" : dto.BaseBranch,
+            ContainerPath: string.IsNullOrWhiteSpace(dto.Path)
+                ? (string.Equals(dto.Id, "main", StringComparison.OrdinalIgnoreCase) ? "/workspace" : $"/luna-worktrees/{dto.Id}")
+                : dto.Path,
+            WorkitemId: dto.WorkitemId,
+            Status: string.IsNullOrWhiteSpace(dto.Status) ? SandboxWorktreeStatuses.Ready : dto.Status,
+            ModifiedReposCount: dto.ModifiedReposCount,
+            ChangedFilesCount: dto.ChangedFilesCount,
+            Repos: (dto.Repos ?? []).Select(r => r.FromDto()).ToList(),
+            CreatedAt: string.IsNullOrWhiteSpace(dto.CreatedAt) ? nowIso : dto.CreatedAt,
+            UpdatedAt: nowIso);
+    }
 }

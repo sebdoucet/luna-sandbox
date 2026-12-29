@@ -7,21 +7,21 @@ namespace LunaSandboxApi.Repositories;
 public sealed class SqliteSandboxSessionGroupRepository(SqliteDatabase db) : ISandboxSessionGroupRepository
 {
     private const string ListGroupsSql = """
-        SELECT id, workspace_id, folder, workitem_id, title, status, created_at
+        SELECT id, workspace_id, folder, workitem_id, title, status, created_at, worktree_id
         FROM sandbox_session_groups
         WHERE workspace_id = $workspaceId COLLATE NOCASE
         ORDER BY created_at ASC;
         """;
 
     private const string GetGroupSql = """
-        SELECT id, workspace_id, folder, workitem_id, title, status, created_at
+        SELECT id, workspace_id, folder, workitem_id, title, status, created_at, worktree_id
         FROM sandbox_session_groups
         WHERE workspace_id = $workspaceId COLLATE NOCASE AND id = $id COLLATE NOCASE
         LIMIT 1;
         """;
 
     private const string FindGroupByWorkitemSql = """
-        SELECT id, workspace_id, folder, workitem_id, title, status, created_at
+        SELECT id, workspace_id, folder, workitem_id, title, status, created_at, worktree_id
         FROM sandbox_session_groups
         WHERE workspace_id = $workspaceId COLLATE NOCASE AND workitem_id = $workitemId COLLATE NOCASE
         LIMIT 1;
@@ -53,14 +53,15 @@ public sealed class SqliteSandboxSessionGroupRepository(SqliteDatabase db) : ISa
         var normalized = group with { WorkspaceId = Normalize(group.WorkspaceId) };
         await db.ExecuteAsync(
             """
-            INSERT INTO sandbox_session_groups (id, workspace_id, folder, workitem_id, title, status, created_at)
-            VALUES ($id, $workspaceId, $folder, $workitemId, $title, $status, $createdAt)
+            INSERT INTO sandbox_session_groups (id, workspace_id, folder, workitem_id, title, status, created_at, worktree_id)
+            VALUES ($id, $workspaceId, $folder, $workitemId, $title, $status, $createdAt, $worktreeId)
             ON CONFLICT(id) DO UPDATE SET
                 workspace_id = excluded.workspace_id,
                 folder = excluded.folder,
                 workitem_id = excluded.workitem_id,
                 title = excluded.title,
-                status = excluded.status;
+                status = excluded.status,
+                worktree_id = COALESCE(excluded.worktree_id, sandbox_session_groups.worktree_id);
             """,
             cmd => cmd
                 .AddParam("$id", normalized.Id)
@@ -69,7 +70,8 @@ public sealed class SqliteSandboxSessionGroupRepository(SqliteDatabase db) : ISa
                 .AddParam("$workitemId", normalized.WorkitemId)
                 .AddParam("$title", normalized.Title)
                 .AddParam("$status", normalized.Status)
-                .AddParam("$createdAt", normalized.CreatedAt),
+                .AddParam("$createdAt", normalized.CreatedAt)
+                .AddParam("$worktreeId", string.IsNullOrWhiteSpace(normalized.WorktreeId) ? null : normalized.WorktreeId.Trim()),
             ct);
         return normalized;
     }
@@ -185,7 +187,8 @@ public sealed class SqliteSandboxSessionGroupRepository(SqliteDatabase db) : ISa
         WorkitemId: r.GetString(3),
         Title: r.GetString(4),
         Status: r.GetString(5),
-        CreatedAt: r.GetString(6));
+        CreatedAt: r.GetString(6),
+        WorktreeId: r.GetNullableString(7));
 
     private static string Normalize(string workspaceId) => (workspaceId ?? string.Empty).Trim().ToLowerInvariant();
 }

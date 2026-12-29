@@ -179,7 +179,7 @@ public sealed class PersistentSandboxStateMigration : ISqliteMigration
         await backfill.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task EnsureColumnAsync(
+    internal static async Task EnsureColumnAsync(
         SqliteConnection connection,
         SqliteTransaction transaction,
         string tableName,
@@ -210,5 +210,46 @@ public sealed class PersistentSandboxStateMigration : ISqliteMigration
             alterCmd.CommandText = $"ALTER TABLE {tableName} ADD COLUMN {columnName} {columnDefinition};";
             await alterCmd.ExecuteNonQueryAsync(ct);
         }
+    }
+}
+
+public sealed class SandboxWorktreesMigration : ISqliteMigration
+{
+    public int Version => 3;
+    public string Name => "add_sandbox_worktrees_and_session_binding";
+
+    public async Task ApplyAsync(SqliteConnection connection, SqliteTransaction transaction, CancellationToken ct = default)
+    {
+        await PersistentSandboxStateMigration.EnsureColumnAsync(connection, transaction, "sandbox_sessions", "worktree_id", "TEXT NULL", ct);
+        await PersistentSandboxStateMigration.EnsureColumnAsync(connection, transaction, "sandbox_session_groups", "worktree_id", "TEXT NULL", ct);
+
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS sandbox_worktrees (
+                workspace_id TEXT NOT NULL COLLATE NOCASE,
+                worktree_id TEXT NOT NULL COLLATE NOCASE,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'standalone',
+                branch TEXT NOT NULL DEFAULT 'main',
+                base_branch TEXT NOT NULL DEFAULT 'main',
+                container_path TEXT NOT NULL,
+                workitem_id TEXT NULL COLLATE NOCASE,
+                status TEXT NOT NULL DEFAULT 'ready',
+                modified_repos_count INTEGER NOT NULL DEFAULT 0,
+                changed_files_count INTEGER NOT NULL DEFAULT 0,
+                repos_json TEXT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (workspace_id, worktree_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS ix_sandbox_worktrees_ws
+                ON sandbox_worktrees (workspace_id COLLATE NOCASE);
+
+            CREATE INDEX IF NOT EXISTS ix_sandbox_worktrees_workitem
+                ON sandbox_worktrees (workspace_id COLLATE NOCASE, workitem_id COLLATE NOCASE);
+            """;
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 }

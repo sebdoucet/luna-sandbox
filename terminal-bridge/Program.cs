@@ -23,6 +23,7 @@ var port = int.TryParse(Environment.GetEnvironmentVariable("LUNA_BRIDGE_PORT"), 
     ? parsedPort
     : 7681;
 var workspaceDir = Environment.GetEnvironmentVariable("LUNA_WORKSPACE_DIR") ?? "/workspace";
+var worktreesDir = Environment.GetEnvironmentVariable("LUNA_WORKTREES_DIR") ?? "/luna-worktrees";
 var adminToken = Environment.GetEnvironmentVariable("LUNA_BRIDGE_ADMIN_TOKEN") ?? string.Empty;
 var allowedSignalsEnv = Environment.GetEnvironmentVariable("LUNA_ALLOWED_TERMINAL_SIGNALS");
 var idleTimeoutMs = int.TryParse(Environment.GetEnvironmentVariable("LUNA_SESSION_IDLE_MS"), out var parsedIdle)
@@ -35,10 +36,11 @@ await using var host = TerminalBridgeHost.Create(new BridgeServerOptions(
     WorkspaceDir: workspaceDir,
     AdminToken: adminToken,
     AllowedSignalsEnv: allowedSignalsEnv,
-    IdleTimeoutMs: idleTimeoutMs));
+    IdleTimeoutMs: idleTimeoutMs,
+    WorktreesDir: worktreesDir));
 
 var actualPort = await host.StartAsync();
-Console.WriteLine($"[luna-terminal-bridge] listening on 0.0.0.0:{actualPort} (workspace: {workspaceDir}, native-pty: {host.Core.PtySpawnAvailable}, runtime: dotnet-aot)");
+Console.WriteLine($"[luna-terminal-bridge] listening on 0.0.0.0:{actualPort} (workspace: {workspaceDir}, worktrees: {worktreesDir}, native-pty: {host.Core.PtySpawnAvailable}, runtime: dotnet-aot)");
 
 var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; tcs.TrySetResult(); };

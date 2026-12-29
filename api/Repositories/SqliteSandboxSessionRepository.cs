@@ -11,13 +11,14 @@ public sealed class SqliteSandboxSessionRepository(SqliteDatabase db) : ISandbox
     private const string SelectColumns = """
         workspace_id, session_id, name, command, cwd, cols, rows,
         folder, umbrella_id, context_json, status, activity_state,
-        exit_code, created_at, last_activity_at, output_history
+        exit_code, created_at, last_activity_at, output_history, worktree_id
         """;
 
     public Task<IReadOnlyList<PersistedSessionRecord>> ListSessionsAsync(
         string workspaceId,
         string? folder = null,
         string? umbrellaId = null,
+        string? worktreeId = null,
         CancellationToken ct = default)
     {
         var clauses = new List<string> { "workspace_id = $workspaceId COLLATE NOCASE" };
@@ -28,6 +29,13 @@ public sealed class SqliteSandboxSessionRepository(SqliteDatabase db) : ISandbox
         if (!string.IsNullOrWhiteSpace(umbrellaId))
         {
             clauses.Add("umbrella_id = $umbrellaId COLLATE NOCASE");
+        }
+        var trimmedWorktree = string.IsNullOrWhiteSpace(worktreeId) ? null : worktreeId.Trim();
+        if (trimmedWorktree is not null)
+        {
+            clauses.Add(string.Equals(trimmedWorktree, "main", StringComparison.OrdinalIgnoreCase)
+                ? "(worktree_id = $worktreeId COLLATE NOCASE OR worktree_id IS NULL)"
+                : "worktree_id = $worktreeId COLLATE NOCASE");
         }
 
         var sql = $"""
@@ -45,6 +53,7 @@ public sealed class SqliteSandboxSessionRepository(SqliteDatabase db) : ISandbox
                 cmd.AddParam("$workspaceId", Normalize(workspaceId));
                 if (!string.IsNullOrWhiteSpace(folder)) cmd.AddParam("$folder", folder.Trim());
                 if (!string.IsNullOrWhiteSpace(umbrellaId)) cmd.AddParam("$umbrellaId", umbrellaId.Trim());
+                if (trimmedWorktree is not null) cmd.AddParam("$worktreeId", trimmedWorktree);
             },
             ct);
     }
@@ -75,11 +84,11 @@ public sealed class SqliteSandboxSessionRepository(SqliteDatabase db) : ISandbox
             INSERT INTO sandbox_sessions (
                 workspace_id, session_id, name, command, cwd, cols, rows,
                 folder, umbrella_id, context_json, status, activity_state,
-                exit_code, created_at, last_activity_at, output_history
+                exit_code, created_at, last_activity_at, output_history, worktree_id
             ) VALUES (
                 $workspaceId, $sessionId, $name, $command, $cwd, $cols, $rows,
                 $folder, $umbrellaId, $contextJson, $status, $activityState,
-                $exitCode, $createdAt, $lastActivityAt, $outputHistory
+                $exitCode, $createdAt, $lastActivityAt, $outputHistory, $worktreeId
             )
             ON CONFLICT(workspace_id, session_id) DO UPDATE SET
                 name = excluded.name,
@@ -97,7 +106,8 @@ public sealed class SqliteSandboxSessionRepository(SqliteDatabase db) : ISandbox
                     WHEN excluded.last_activity_at > sandbox_sessions.last_activity_at THEN excluded.last_activity_at
                     ELSE sandbox_sessions.last_activity_at
                 END,
-                output_history = COALESCE(excluded.output_history, sandbox_sessions.output_history);
+                output_history = COALESCE(excluded.output_history, sandbox_sessions.output_history),
+                worktree_id = COALESCE(excluded.worktree_id, sandbox_sessions.worktree_id);
             """,
             cmd => cmd
                 .AddParam("$workspaceId", Normalize(session.WorkspaceId))
@@ -115,7 +125,8 @@ public sealed class SqliteSandboxSessionRepository(SqliteDatabase db) : ISandbox
                 .AddParam("$exitCode", session.ExitCode)
                 .AddParam("$createdAt", session.CreatedAt)
                 .AddParam("$lastActivityAt", session.LastActivityAt)
-                .AddParam("$outputHistory", history),
+                .AddParam("$outputHistory", history)
+                .AddParam("$worktreeId", string.IsNullOrWhiteSpace(session.WorktreeId) ? null : session.WorktreeId.Trim()),
             ct);
     }
 
@@ -265,7 +276,8 @@ public sealed class SqliteSandboxSessionRepository(SqliteDatabase db) : ISandbox
         ExitCode: r.GetNullableInt32(12),
         CreatedAt: r.GetString(13),
         LastActivityAt: r.GetString(14),
-        OutputHistory: r.GetNullableString(15));
+        OutputHistory: r.GetNullableString(15),
+        WorktreeId: r.GetNullableString(16));
 
     private static string? TrimHistory(string? history)
     {

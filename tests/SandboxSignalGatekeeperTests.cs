@@ -352,7 +352,8 @@ public sealed class SandboxSignalGatekeeperTests
             var migrations = new ISqliteMigration[]
             {
                 new SandboxSchemaMigration(),
-                new PersistentSandboxStateMigration()
+                new PersistentSandboxStateMigration(),
+                new SandboxWorktreesMigration()
             };
             var runner = new SqliteMigrationRunner(connFactory, migrations, [], NullLogger<SqliteMigrationRunner>.Instance);
             var db = new SqliteDatabase(connFactory, runner);
@@ -508,6 +509,8 @@ public sealed class SandboxSignalGatekeeperTests
             Task.FromResult(new BridgeHttpResponse(HttpStatusCode.OK, "{}"));
         public Task ProxyEventStreamAsync(int terminalPort, string pathAndQuery, HttpResponse targetResponse, CancellationToken ct = default, string? adminToken = null) =>
             Task.CompletedTask;
+        public Task<HttpStatusCode> ProxyEventStreamWithStatusAsync(int terminalPort, string pathAndQuery, HttpResponse targetResponse, CancellationToken ct = default, string? adminToken = null, Func<CancellationToken, Task<string?>>? recoverAdminTokenAsync = null) =>
+            Task.FromResult(HttpStatusCode.OK);
         public Task<HttpStatusCode> StreamSignalsAsync(int terminalPort, long? lastEventId, string? adminToken, Func<BridgeSignalFrame, CancellationToken, ValueTask> onFrame, CancellationToken ct = default) =>
             Task.FromResult(HttpStatusCode.OK);
         public Task SyncSignalGatesAsync(int terminalPort, string sessionId, BridgeSignalGatesSyncDto gates, string? adminToken, CancellationToken ct = default) =>

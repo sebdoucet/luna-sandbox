@@ -22,6 +22,15 @@ internal static partial class TerminalTextPatterns
     [GeneratedRegex(@"^[a-zA-Z0-9_-]{1,32}$", RegexOptions.CultureInvariant)]
     private static partial Regex SessionIdRegex();
 
+    [GeneratedRegex(@"^[a-z0-9][a-z0-9_-]{1,63}$", RegexOptions.CultureInvariant)]
+    private static partial Regex WorktreeIdRegex();
+
+    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._/\-]{0,127}$", RegexOptions.CultureInvariant)]
+    private static partial Regex GitBranchCharsRegex();
+
+    [GeneratedRegex(@"^[^\s\x00-\x1f\x7f]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex RemoteUrlCharsRegex();
+
     [GeneratedRegex(@"\b(?:enter to (?:select|submit|confirm)|space to toggle|use arrow keys|select an option|type your (?:own )?answer|allow once|allow always|approve|proceed\?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WaitingPromptCueRegex();
 
@@ -32,6 +41,32 @@ internal static partial class TerminalTextPatterns
     private static partial Regex ChoiceLineRegex();
 
     public static bool IsValidSessionId(string candidate) => SessionIdRegex().IsMatch(candidate);
+
+    public static bool IsValidWorktreeId(string? candidate) =>
+        !string.IsNullOrEmpty(candidate) && WorktreeIdRegex().IsMatch(candidate);
+
+    public static bool IsValidGitBranchName(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        var s = candidate.Trim();
+        if (s.StartsWith('-') || s.StartsWith('/') || s.EndsWith('/') || s.EndsWith('.')) return false;
+        if (s.Contains("..", StringComparison.Ordinal)
+            || s.Contains("//", StringComparison.Ordinal)
+            || s.Contains("@{", StringComparison.Ordinal)
+            || s.EndsWith(".lock", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return GitBranchCharsRegex().IsMatch(s);
+    }
+
+    public static bool IsValidRemoteUrl(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        var s = candidate.Trim();
+        if (s.StartsWith('-')) return false;
+        return RemoteUrlCharsRegex().IsMatch(s);
+    }
 
     public static bool IsAutomatedTerminalReply(string? data) =>
         !string.IsNullOrEmpty(data) && AutomatedTerminalReplyRegex().IsMatch(data);

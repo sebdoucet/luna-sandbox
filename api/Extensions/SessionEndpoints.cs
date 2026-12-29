@@ -90,8 +90,8 @@ public static class SessionEndpoints
         wsGroup.MapDelete("/session-groups/{umbrellaId}", async (string workspaceId, string umbrellaId, bool? killChildren, TerminalBridgeService bridge, CancellationToken ct) =>
             (await bridge.DeleteSessionGroupAsync(workspaceId, umbrellaId, killChildren, ct)).ToRawJsonResult());
 
-        wsGroup.MapGet("/sessions", async (string workspaceId, string? folder, string? umbrellaId, TerminalBridgeService bridge, CancellationToken ct) =>
-            (await bridge.ListSessionsAsync(workspaceId, folder, umbrellaId, ct)).ToRawJsonResult());
+        wsGroup.MapGet("/sessions", async (string workspaceId, string? folder, string? umbrellaId, string? worktreeId, TerminalBridgeService bridge, CancellationToken ct) =>
+            (await bridge.ListSessionsAsync(workspaceId, folder, umbrellaId, worktreeId, ct)).ToRawJsonResult());
 
         wsGroup.MapPost("/sessions", async (string workspaceId, CreateTerminalSessionRequestDto req, TerminalBridgeService bridge, CancellationToken ct) =>
             (await bridge.CreateSessionAsync(workspaceId, req, ct)).ToRawJsonResult());

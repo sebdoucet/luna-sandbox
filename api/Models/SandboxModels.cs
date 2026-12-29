@@ -26,6 +26,28 @@ public sealed record SandboxProxyConfig(
     string? NoProxy = "localhost,127.0.0.1"
 );
 
+public static class SandboxWorktreeMountModes
+{
+    public const string Volume = "volume";
+    public const string HostPath = "host-path";
+}
+
+public static class SandboxWorktreeStatuses
+{
+    public const string Ready = "ready";
+    public const string Dirty = "dirty";
+    public const string Conflict = "conflict";
+    public const string Offline = "offline";
+    public const string Broken = "broken";
+}
+
+public sealed record SandboxWorktreesConfig(
+    string DefaultWorktree = "main",
+    string WorktreesMountMode = SandboxWorktreeMountModes.Volume,
+    string? HostWorktreesPath = null,
+    string? BootstrapCommand = null
+);
+
 public sealed record SandboxRuntimeConfig(
     string WorkspaceId,
     string WorkspaceName,
@@ -36,7 +58,9 @@ public sealed record SandboxRuntimeConfig(
     SandboxFeatures Features,
     SandboxProxyConfig Proxy,
     int TerminalPort,
-    Dictionary<string, string>? ExtraEnv = null
+    Dictionary<string, string>? ExtraEnv = null,
+    SandboxWorktreesConfig? Worktrees = null,
+    IReadOnlyList<string>? RootFolders = null
 );
 
 public sealed record SandboxRevisionRecord(
@@ -66,7 +90,59 @@ public sealed record SandboxRuntimeStatus(
     string? LastLog,
     DateTime? LastBuiltAtUtc,
     DateTime? LastStartedAtUtc,
-    DateTime UpdatedAtUtc
+    DateTime UpdatedAtUtc,
+    bool FsSupported = false,
+    bool WorktreesSupported = false,
+    string? BridgeVersion = null,
+    bool BridgeUpgradeRequired = false,
+    string? WorktreesDir = null
+);
+
+public sealed record BridgeHealthProbe(
+    bool Ok,
+    string? Facet = null,
+    string? DefaultCli = null,
+    string? WorkspaceDir = null,
+    bool PtySpawnAvailable = false,
+    int ActiveSessions = 0,
+    bool SignalsSupported = false,
+    long SignalSeq = 0,
+    bool AdminAuthEnabled = false,
+    bool FsSupported = false,
+    bool WorktreesSupported = false,
+    string? WorktreesDir = null,
+    string? BridgeVersion = null
+);
+
+public sealed record WorktreeRepoStateRecord(
+    string RepoPath,
+    string Name,
+    string Branch,
+    string BaseBranch,
+    bool IsGitRepo,
+    bool HasRemote,
+    bool IsDirty,
+    int ChangedFilesCount,
+    int AheadCount,
+    int BehindCount,
+    string? Error = null
+);
+
+public sealed record PersistedWorktreeRecord(
+    string WorkspaceId,
+    string WorktreeId,
+    string Name,
+    string Kind,
+    string Branch,
+    string BaseBranch,
+    string ContainerPath,
+    string? WorkitemId,
+    string Status,
+    int ModifiedReposCount,
+    int ChangedFilesCount,
+    IReadOnlyList<WorktreeRepoStateRecord> Repos,
+    string CreatedAt,
+    string UpdatedAt
 );
 
 public sealed record AiFacetDescriptor(
@@ -100,7 +176,8 @@ public sealed record SessionGroupRecord(
     string WorkitemId,
     string Title,
     string Status,
-    string CreatedAt
+    string CreatedAt,
+    string? WorktreeId = null
 );
 
 public sealed record SessionGroupingMetadata(
@@ -125,7 +202,8 @@ public sealed record PersistedSessionRecord(
     int? ExitCode,
     string CreatedAt,
     string LastActivityAt,
-    string? OutputHistory = null
+    string? OutputHistory = null,
+    string? WorktreeId = null
 );
 
 public sealed record PersistedSignalSetting(

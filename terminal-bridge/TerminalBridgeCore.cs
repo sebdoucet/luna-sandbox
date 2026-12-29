@@ -17,10 +17,15 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
     public const int LocalFloodConsecutive429Trip = 25;
 
     private readonly string _workspaceDir;
+    private readonly string _worktreesDir;
     private readonly byte[] _adminTokenBytes;
     private readonly int _idleTimeoutMs;
     private readonly IReadOnlyList<string> _enabledSignalTypes;
     private readonly HashSet<string> _enabledSignalSet;
+    private readonly BridgeGitRunner _gitRunner;
+    private readonly WorktreeWatcherHub _watcherHub;
+    private readonly FilesystemBridgeCore _fsCore;
+    private readonly WorktreeBridgeCore _worktreeCore;
 
     private readonly ConcurrentDictionary<string, LiveSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SessionGroupDto> _groups = new(StringComparer.Ordinal);
@@ -32,19 +37,31 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
 
     public bool AdminAuthEnabled => _adminTokenBytes.Length > 0;
     public string WorkspaceDir => _workspaceDir;
+    public string WorktreesDir => _worktreesDir;
+    public int ActiveWatchersCount => _watcherHub.ActiveWatcherCount;
+    public int ActiveWatchGroupsCount => _watcherHub.ActiveGroupCount;
     public bool PtySpawnAvailable => SessionProcessFactory.IsNativePtySupported;
     public IReadOnlyList<string> EnabledSignalTypes => _enabledSignalTypes;
     public long CurrentSignalSeq => Interlocked.Read(ref _signalSeq);
+    internal FilesystemBridgeCore Filesystem => _fsCore;
+    internal WorktreeBridgeCore Worktrees => _worktreeCore;
+    internal WorktreeWatcherHub WatcherHub => _watcherHub;
 
     public TerminalBridgeCore(BridgeServerOptions opts)
     {
         _boundPort = opts.Port;
         _workspaceDir = string.IsNullOrWhiteSpace(opts.WorkspaceDir) ? "/workspace" : opts.WorkspaceDir;
+        _worktreesDir = string.IsNullOrWhiteSpace(opts.WorktreesDir) ? "/luna-worktrees" : opts.WorktreesDir;
         var token = (opts.AdminToken ?? string.Empty).Trim();
         _adminTokenBytes = token.Length > 0 ? Encoding.UTF8.GetBytes(token) : [];
         _idleTimeoutMs = Math.Max(250, opts.IdleTimeoutMs);
         _enabledSignalTypes = SignalCatalog.ResolveAllowedTypes(opts.AllowedSignalsEnv);
         _enabledSignalSet = new HashSet<string>(_enabledSignalTypes, StringComparer.OrdinalIgnoreCase);
+
+        _gitRunner = new BridgeGitRunner(opts.GitExecutable ?? "git");
+        _watcherHub = new WorktreeWatcherHub();
+        _fsCore = new FilesystemBridgeCore(_workspaceDir, _worktreesDir, _gitRunner, _watcherHub);
+        _worktreeCore = new WorktreeBridgeCore(_workspaceDir, _worktreesDir, _gitRunner, _fsCore);
     }
 
     public void SetBoundPort(int port)
@@ -83,7 +100,11 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
         ActiveSessions: _sessions.Values.Count(s => s.IsRunning),
         SignalsSupported: true,
         SignalSeq: CurrentSignalSeq,
-        AdminAuthEnabled: AdminAuthEnabled);
+        AdminAuthEnabled: AdminAuthEnabled,
+        FsSupported: true,
+        WorktreesSupported: true,
+        WorktreesDir: _worktreesDir,
+        BridgeVersion: "2.0.0");
 
     public IReadOnlyList<SessionGroupDto> ListSessionGroups() =>
         _groups.Values.OrderBy(g => g.CreatedAt, StringComparer.Ordinal).ToList();
@@ -92,15 +113,20 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
     {
         var wiId = (req.WorkitemId ?? string.Empty).Trim();
         if (wiId.Length == 0) throw new BridgeException(400, "workitemId is required");
+        var reqWorktreeId = string.IsNullOrWhiteSpace(req.WorktreeId) ? null : req.WorktreeId.Trim();
 
         foreach (var existing in _groups.Values)
         {
             if (string.Equals(existing.WorkitemId, wiId, StringComparison.Ordinal))
             {
-                if (!string.IsNullOrWhiteSpace(req.Title))
+                var nextTitle = !string.IsNullOrWhiteSpace(req.Title)
+                    ? TrimLength(req.Title.Trim(), 120)
+                    : existing.Title;
+                var nextWt = reqWorktreeId ?? existing.WorktreeId;
+                if (!string.Equals(nextTitle, existing.Title, StringComparison.Ordinal)
+                    || !string.Equals(nextWt, existing.WorktreeId, StringComparison.Ordinal))
                 {
-                    var trimmed = TrimLength(req.Title.Trim(), 120);
-                    var updated = existing with { Title = trimmed };
+                    var updated = existing with { Title = nextTitle, WorktreeId = nextWt };
                     _groups[existing.Id] = updated;
                     return updated;
                 }
@@ -121,7 +147,8 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
             WorkitemId: wiId,
             Title: title,
             Status: "active",
-            CreatedAt: DateTime.UtcNow.ToString("O"));
+            CreatedAt: DateTime.UtcNow.ToString("O"),
+            WorktreeId: reqWorktreeId);
         _groups[id] = created;
         return created;
     }
@@ -222,8 +249,7 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
 
         var signalToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         var cmdLine = !string.IsNullOrWhiteSpace(req.Command) ? req.Command.Trim() : "bash";
-        var cwd = !string.IsNullOrWhiteSpace(req.Cwd) ? req.Cwd.Trim() : _workspaceDir;
-        if (!Directory.Exists(cwd)) cwd = Directory.GetCurrentDirectory();
+        var (worktreeId, worktreePath, worktreeBranch, cwd) = ResolveSessionWorktreeAndCwd(req.WorktreeId, req.Cwd);
 
         var initialCols = ClampDim(req.Cols, 20, 400, 120);
         var initialRows = ClampDim(req.Rows, 5, 200, 32);
@@ -238,7 +264,8 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
         {
             var grp = EnsureSessionGroup(new CreateSessionGroupRequest(
                 WorkitemId: normalizedCtx.WorkitemId,
-                Title: normalizedCtx.WorkitemTitle ?? normalizedCtx.WorkitemId));
+                Title: normalizedCtx.WorkitemTitle ?? normalizedCtx.WorkitemId,
+                WorktreeId: worktreeId));
             resolvedUmbrellaId = grp.Id;
         }
 
@@ -252,7 +279,10 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
             ["LINES"] = initialRows.ToString(),
             ["LUNA_BRIDGE_URL"] = $"http://127.0.0.1:{_boundPort}",
             ["LUNA_SESSION_ID"] = id,
-            ["LUNA_SESSION_TOKEN"] = signalToken
+            ["LUNA_SESSION_TOKEN"] = signalToken,
+            ["LUNA_WORKTREE_ID"] = worktreeId,
+            ["LUNA_WORKTREE_PATH"] = worktreePath,
+            ["LUNA_WORKTREE_BRANCH"] = worktreeBranch
         };
 
         if (!string.IsNullOrWhiteSpace(normalizedCtx?.WorkitemId)) envOverrides["LUNA_WORKITEM_ID"] = normalizedCtx.WorkitemId;
@@ -278,6 +308,7 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
             folder: resolvedFolder,
             umbrellaId: resolvedUmbrellaId,
             context: normalizedCtx,
+            worktreeId: worktreeId,
             signalToken: signalToken,
             process: proc,
             idleTimeoutMs: _idleTimeoutMs);
@@ -285,6 +316,74 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
         _sessions[id] = session;
         session.StartPumps();
         return session.ToDto();
+    }
+
+    private (string WorktreeId, string WorktreePath, string WorktreeBranch, string Cwd) ResolveSessionWorktreeAndCwd(
+        string? requestedWorktreeId,
+        string? requestedCwd)
+    {
+        var trimmedWt = string.IsNullOrWhiteSpace(requestedWorktreeId) ? null : requestedWorktreeId.Trim();
+
+        // Explicit non-main worktree: fail fast on invalid/missing worktree or escaping cwd
+        if (trimmedWt is not null && !string.Equals(trimmedWt, "main", StringComparison.OrdinalIgnoreCase))
+        {
+            var resolved = BridgePathSecurity.ResolveWorktreeRoot(_workspaceDir, _worktreesDir, trimmedWt);
+            var cwd = ConfineSessionCwd(resolved.CanonicalRoot, requestedCwd);
+            var meta = _worktreeCore.TryLoadMetadata(resolved.WorktreeId);
+            var branch = meta?.Branch
+                ?? BridgePathSecurity.TryReadFastGitRepoInfo(resolved.CanonicalRoot, ".")?.Branch
+                ?? "HEAD";
+            return (resolved.WorktreeId, resolved.CanonicalRoot, branch, cwd);
+        }
+
+        // Explicit "main" worktree: confine cwd inside WorkspaceDir
+        if (trimmedWt is not null)
+        {
+            var canonicalMain = BridgePathSecurity.CanonicalizePath(Path.GetFullPath(_workspaceDir));
+            var cwd = ConfineSessionCwd(canonicalMain, requestedCwd);
+            var branch = BridgePathSecurity.TryReadFastGitRepoInfo(canonicalMain, ".")?.Branch ?? "main";
+            return ("main", canonicalMain, branch, cwd);
+        }
+
+        // Legacy caller (worktreeId omitted): preserve exact existing CWD fallback behavior
+        var legacyCwd = !string.IsNullOrWhiteSpace(requestedCwd) ? requestedCwd.Trim() : _workspaceDir;
+        if (!Directory.Exists(legacyCwd)) legacyCwd = Directory.GetCurrentDirectory();
+        var legacyBranch = BridgePathSecurity.TryReadFastGitRepoInfo(_workspaceDir, ".")?.Branch ?? "main";
+        return ("main", _workspaceDir, legacyBranch, legacyCwd);
+    }
+
+    private static string ConfineSessionCwd(string canonicalRoot, string? requestedCwd)
+    {
+        if (string.IsNullOrWhiteSpace(requestedCwd))
+        {
+            if (!Directory.Exists(canonicalRoot))
+            {
+                throw new BridgeException(404, "Target worktree directory does not exist.", "directory_not_found");
+            }
+            return canonicalRoot;
+        }
+
+        var trimmed = requestedCwd.Trim();
+        string resolved;
+        if (Path.IsPathRooted(trimmed))
+        {
+            resolved = BridgePathSecurity.CanonicalizePath(trimmed);
+            if (!BridgePathSecurity.IsWithinRoot(canonicalRoot, resolved))
+            {
+                throw new BridgeException(403, "Session cwd escapes the target worktree root.", "path_outside_worktree");
+            }
+        }
+        else
+        {
+            resolved = BridgePathSecurity.ResolveSafeWorktreePath(canonicalRoot, trimmed, allowEmpty: true);
+        }
+
+        if (!Directory.Exists(resolved))
+        {
+            throw new BridgeException(404, $"Session cwd directory not found: {trimmed}", "directory_not_found");
+        }
+
+        return resolved;
     }
 
     public SessionDto RenameSession(string sessionId, RenameSessionRequest req)
@@ -527,6 +626,7 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
+        _watcherHub.Dispose();
         foreach (var kv in _sessions.ToArray())
         {
             if (_sessions.TryRemove(kv.Key, out var s))
@@ -545,9 +645,10 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
     }
 }
 
-public sealed class BridgeException(int statusCode, string message) : Exception(message)
+public sealed class BridgeException(int statusCode, string message, string? code = null) : Exception(message)
 {
     public int StatusCode { get; } = statusCode;
+    public string? Code { get; } = code;
 }
 
 public sealed class LiveSession
@@ -584,6 +685,7 @@ public sealed class LiveSession
     public string Folder { get; }
     public string? UmbrellaId { get; }
     public SessionContextDto? Context { get; }
+    public string? WorktreeId { get; }
     public string CreatedAt { get; }
     public string SignalToken { get; }
     public byte[] SignalTokenBytes { get; }
@@ -602,6 +704,7 @@ public sealed class LiveSession
         string folder,
         string? umbrellaId,
         SessionContextDto? context,
+        string? worktreeId,
         string signalToken,
         ISessionProcess process,
         int idleTimeoutMs)
@@ -615,6 +718,7 @@ public sealed class LiveSession
         Folder = folder;
         UmbrellaId = umbrellaId;
         Context = context;
+        WorktreeId = worktreeId;
         SignalToken = signalToken;
         SignalTokenBytes = Encoding.UTF8.GetBytes(signalToken);
         CreatedAt = DateTime.UtcNow.ToString("O");
@@ -752,7 +856,8 @@ public sealed class LiveSession
                 ActivityState: _status == "running" ? _activityState : "exited",
                 ExitCode: _exitCode,
                 CreatedAt: CreatedAt,
-                LastActivityAt: _lastActivityAt);
+                LastActivityAt: _lastActivityAt,
+                WorktreeId: WorktreeId);
         }
     }
 
@@ -788,7 +893,7 @@ public sealed class LiveSession
         {
             var dto = new SessionDto(
                 Id, _name, Command, Cwd, _cols, _rows, Folder, UmbrellaId, Context,
-                _status, _status == "running" ? _activityState : "exited", _exitCode, CreatedAt, _lastActivityAt);
+                _status, _status == "running" ? _activityState : "exited", _exitCode, CreatedAt, _lastActivityAt, WorktreeId);
 
             var initSse = FormatSse(
                 new SessionInitSseEvent("init", dto, _history.ToString()),

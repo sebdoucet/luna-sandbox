@@ -16,5 +16,7 @@ public sealed class StartSandboxBag(
     public string ImageTag { get; set; } = string.Empty;
     public int EffectiveImageVersion { get; set; }
     public string[] VolumeMounts { get; set; } = [];
+    public string WorktreesVolumeMount { get; set; } = string.Empty;
+    public bool IsNamedWorktreesVolume { get; set; } = true;
     public SandboxRevisionRecord? SavedRevision { get; set; }
 }

@@ -45,24 +45,74 @@ public sealed class TerminalBridgeRepository(IHttpClientFactory httpClientFactor
         CancellationToken ct = default,
         string? adminToken = null)
     {
+        await ProxyEventStreamWithStatusAsync(terminalPort, pathAndQuery, targetResponse, ct, adminToken, null);
+    }
+
+    public async Task<HttpStatusCode> ProxyEventStreamWithStatusAsync(
+        int terminalPort,
+        string pathAndQuery,
+        HttpResponse targetResponse,
+        CancellationToken ct = default,
+        string? adminToken = null,
+        Func<CancellationToken, Task<string?>>? recoverAdminTokenAsync = null)
+    {
         using var client = CreateClient(terminalPort);
+        var upstreamRes = await SendStreamRequestAsync(client, pathAndQuery, adminToken, ct);
+        try
+        {
+            if (upstreamRes.StatusCode == HttpStatusCode.Forbidden && recoverAdminTokenAsync is not null)
+            {
+                var recovered = await recoverAdminTokenAsync(ct);
+                if (!string.IsNullOrWhiteSpace(recovered) && !string.Equals(recovered, adminToken, StringComparison.Ordinal))
+                {
+                    upstreamRes.Dispose();
+                    upstreamRes = await SendStreamRequestAsync(client, pathAndQuery, recovered, ct);
+                }
+            }
+
+            if (!upstreamRes.IsSuccessStatusCode)
+            {
+                var errBody = await upstreamRes.Content.ReadAsStringAsync(ct);
+                targetResponse.StatusCode = (int)upstreamRes.StatusCode;
+                targetResponse.ContentType = upstreamRes.Content.Headers.ContentType?.ToString() ?? "application/json";
+                if (!string.IsNullOrEmpty(errBody))
+                {
+                    await targetResponse.WriteAsync(errBody, ct);
+                }
+                return upstreamRes.StatusCode;
+            }
+
+            targetResponse.StatusCode = (int)upstreamRes.StatusCode;
+            targetResponse.ContentType = "text/event-stream";
+            targetResponse.Headers.CacheControl = "no-cache";
+            targetResponse.Headers["X-Accel-Buffering"] = "no";
+
+            await using var stream = await upstreamRes.Content.ReadAsStreamAsync(ct);
+            var buffer = new byte[4096];
+            int read;
+            while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+            {
+                await targetResponse.Body.WriteAsync(buffer.AsMemory(0, read), ct);
+                await targetResponse.Body.FlushAsync(ct);
+            }
+
+            return upstreamRes.StatusCode;
+        }
+        finally
+        {
+            upstreamRes.Dispose();
+        }
+    }
+
+    private static async Task<HttpResponseMessage> SendStreamRequestAsync(
+        HttpClient client,
+        string pathAndQuery,
+        string? adminToken,
+        CancellationToken ct)
+    {
         using var upstreamReq = new HttpRequestMessage(HttpMethod.Get, pathAndQuery);
         ApplyAdminToken(upstreamReq, adminToken);
-        using var upstreamRes = await client.SendAsync(upstreamReq, HttpCompletionOption.ResponseHeadersRead, ct);
-
-        targetResponse.StatusCode = (int)upstreamRes.StatusCode;
-        targetResponse.ContentType = "text/event-stream";
-        targetResponse.Headers.CacheControl = "no-cache";
-        targetResponse.Headers["X-Accel-Buffering"] = "no";
-
-        await using var stream = await upstreamRes.Content.ReadAsStreamAsync(ct);
-        var buffer = new byte[4096];
-        int read;
-        while ((read = await stream.ReadAsync(buffer, ct)) > 0)
-        {
-            await targetResponse.Body.WriteAsync(buffer.AsMemory(0, read), ct);
-            await targetResponse.Body.FlushAsync(ct);
-        }
+        return await client.SendAsync(upstreamReq, HttpCompletionOption.ResponseHeadersRead, ct);
     }
 
     public async Task<HttpStatusCode> StreamSignalsAsync(

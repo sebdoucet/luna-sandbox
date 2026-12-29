@@ -71,13 +71,14 @@ RUN userdel -r ubuntu 2>/dev/null || true \
     && (getent group "${SANDBOX_GID}" >/dev/null || groupadd -g "${SANDBOX_GID}" sandbox) \
     && useradd -m -u "${SANDBOX_UID}" -g "${SANDBOX_GID}" -s /bin/bash sandbox \
     && mkdir -p /workspace \
+        /luna-worktrees \
         /opt/luna-terminal-bridge \
         /home/sandbox/.gemini \
         /home/sandbox/.config \
         /home/sandbox/.local/bin \
         /home/sandbox/.local/share \
         /home/sandbox/.local/state \
-    && chown -R "${SANDBOX_UID}:${SANDBOX_GID}" /workspace /opt/luna-terminal-bridge /home/sandbox
+    && chown -R "${SANDBOX_UID}:${SANDBOX_GID}" /workspace /luna-worktrees /opt/luna-terminal-bridge /home/sandbox
 
 COPY --from=bridge-builder /bridge-out/luna-terminal-bridge /opt/luna-terminal-bridge/luna-terminal-bridge
 RUN chmod +x /opt/luna-terminal-bridge/luna-terminal-bridge \
@@ -94,6 +95,7 @@ ENV LUNA_SANDBOX=true \
     TERM=xterm-256color \
     LUNA_BRIDGE_PORT=7681 \
     LUNA_WORKSPACE_DIR=/workspace \
+    LUNA_WORKTREES_DIR=/luna-worktrees \
     LUNA_DEFAULT_CLI=bash
 
 USER sandbox

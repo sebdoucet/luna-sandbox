@@ -14,8 +14,10 @@ namespace LunaSandboxApi.Services;
 public sealed class SandboxManagerService(
     ISandboxRevisionRepository revisions,
     ISandboxSessionRepository sessions,
+    ISandboxWorktreeRepository worktrees,
     IDockerClientRepository docker,
     ISandboxRuntimeStateStore runtimeState,
+    ISandboxBridgeClient bridgeClient,
     ISandboxSignalRelayCoordinator signalRelay,
     ISignalSpamManager spamManager,
     ISandboxSignalStore signalStore,
@@ -122,12 +124,17 @@ public sealed class SandboxManagerService(
         Func<string, Task>? onOutput = null,
         CancellationToken ct = default)
     {
+        var idRes = SandboxHelpers.NormalizeWorkspaceId(workspaceId);
+        if (idRes.IsSuccess) bridgeClient.InvalidateHealthCache(idRes.Value!);
+
         var res = await startPipeline.ExecuteAsync(
             new StartSandboxBag(workspaceId, configDto?.FromDto(), onOutput),
             ct);
         if (!res.IsSuccess) return res.Error!.Value;
 
-        var status = await GetStatusInternalAsync(res.Payload.NormalizedConfig!.WorkspaceId, ct);
+        var normalizedId = res.Payload.NormalizedConfig!.WorkspaceId;
+        bridgeClient.InvalidateHealthCache(normalizedId);
+        var status = await GetStatusInternalAsync(normalizedId, ct);
         return status.ToDto();
     }
 
@@ -137,6 +144,7 @@ public sealed class SandboxManagerService(
         if (!idRes.IsSuccess) return idRes.Error!.Value;
 
         var normalizedId = idRes.Value!;
+        bridgeClient.InvalidateHealthCache(normalizedId);
         signalRelay.NotifySandboxStopped(normalizedId);
         await sessions.MarkAllWorkspaceSessionsExitedAsync(normalizedId, ct);
         runtimeState.RemoveBridgeAdminToken(normalizedId);
@@ -153,11 +161,14 @@ public sealed class SandboxManagerService(
         if (!idRes.IsSuccess) return idRes.Error!.Value;
 
         var normalizedId = idRes.Value!;
+        bridgeClient.InvalidateHealthCache(normalizedId);
         signalRelay.NotifySandboxStopped(normalizedId);
         spamManager.ClearWorkspace(normalizedId);
         signalStore.ClearWorkspace(normalizedId);
         await sessions.DeleteWorkspaceSessionsAsync(normalizedId, ct);
+        await worktrees.DeleteWorkspaceWorktreesAsync(normalizedId, ct);
         runtimeState.RemoveBridgeAdminToken(normalizedId);
+        // Intentionally removes only the container (never the named Docker worktrees volume luna-worktrees-<wsId>)
         await docker.RunAsync(["rm", "-f", SandboxHelpers.GetContainerName(normalizedId)], null, ct);
         await revisions.RemoveAsync(normalizedId, ct);
         runtimeState.RemoveLastLog(normalizedId);
@@ -171,12 +182,17 @@ public sealed class SandboxManagerService(
         Func<string, Task>? onPhase = null,
         CancellationToken ct = default)
     {
+        var idRes = SandboxHelpers.NormalizeWorkspaceId(workspaceId);
+        if (idRes.IsSuccess) bridgeClient.InvalidateHealthCache(idRes.Value!);
+
         var res = await rebuildPipeline.ExecuteAsync(
             new RebuildSandboxBag(workspaceId, configDto.FromDto(), onOutput, onPhase),
             ct);
         if (!res.IsSuccess) return res.Error!.Value;
 
-        var status = await GetStatusInternalAsync(res.Payload.NormalizedConfig!.WorkspaceId, ct);
+        var normalizedId = res.Payload.NormalizedConfig!.WorkspaceId;
+        bridgeClient.InvalidateHealthCache(normalizedId);
+        var status = await GetStatusInternalAsync(normalizedId, ct);
         if (onOutput is not null)
         {
             await onOutput($"=== Container running ({status.ContainerName}, revision v{status.AppliedConfigVersion}) ===");
@@ -245,6 +261,26 @@ public sealed class SandboxManagerService(
         }
 
         var (state, runningVersion) = await InspectContainerAsync(containerName, ct);
+
+        var fsSupported = false;
+        var worktreesSupported = false;
+        string? bridgeVersion = null;
+        string? worktreesDir = null;
+        var bridgeUpgradeRequired = false;
+
+        if (string.Equals(state, "running", StringComparison.OrdinalIgnoreCase) && rev?.TerminalPort is > 0)
+        {
+            var health = await bridgeClient.ProbeHealthAsync(normalizedId, rev.TerminalPort, ct: ct);
+            if (health is not null)
+            {
+                fsSupported = health.FsSupported;
+                worktreesSupported = health.WorktreesSupported;
+                bridgeVersion = health.BridgeVersion;
+                worktreesDir = health.WorktreesDir;
+                bridgeUpgradeRequired = health.Ok && (!health.FsSupported || !health.WorktreesSupported);
+            }
+        }
+
         return new SandboxRuntimeStatus(
             WorkspaceId: normalizedId,
             Status: state,
@@ -257,7 +293,12 @@ public sealed class SandboxManagerService(
             LastLog: runtimeState.GetLastLog(normalizedId),
             LastBuiltAtUtc: rev?.LastBuiltAtUtc,
             LastStartedAtUtc: rev?.LastStartedAtUtc,
-            UpdatedAtUtc: DateTime.UtcNow);
+            UpdatedAtUtc: DateTime.UtcNow,
+            FsSupported: fsSupported,
+            WorktreesSupported: worktreesSupported,
+            BridgeVersion: bridgeVersion,
+            BridgeUpgradeRequired: bridgeUpgradeRequired,
+            WorktreesDir: worktreesDir);
     }
 
     private async Task<(string State, int? RunningConfigVersion)> InspectContainerAsync(string containerName, CancellationToken ct)

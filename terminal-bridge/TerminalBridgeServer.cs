@@ -21,7 +21,12 @@ public sealed class TerminalBridgeHost : IAsyncDisposable
 
     public static TerminalBridgeHost Create(BridgeServerOptions opts)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        // Disable reloadOnChange FileSystemWatcher on appsettings.json so the bridge
+        // never wastes container inotify instances (bridge is configured via env/options).
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+        {
+            Args = ["--hostBuilder:reloadConfigOnChange=false"]
+        });
         builder.Logging.ClearProviders();
         if (string.Equals(Environment.GetEnvironmentVariable("LUNA_BRIDGE_VERBOSE"), "true", StringComparison.OrdinalIgnoreCase))
         {
@@ -300,7 +305,7 @@ public sealed class TerminalBridgeHost : IAsyncDisposable
             }
             catch (BridgeException ex)
             {
-                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message);
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
             }
         });
 
@@ -434,7 +439,400 @@ public sealed class TerminalBridgeHost : IAsyncDisposable
             }
             catch (BridgeException ex)
             {
-                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message);
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        // ─────────────────────────────────────────────────────────────────────
+        // Host-only: Filesystem Bridge (/fs/*)
+        // ─────────────────────────────────────────────────────────────────────
+
+        app.MapGet("/fs/tree", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktree = ctx.Request.Query["worktree"].FirstOrDefault();
+            var path = ctx.Request.Query["path"].FirstOrDefault();
+            int? depth = int.TryParse(ctx.Request.Query["depth"].FirstOrDefault(), out var d) ? d : null;
+            var includeHidden = ParseBoolQuery(ctx.Request.Query["includeHidden"].FirstOrDefault(), defaultValue: false);
+            var excludedDirs = ctx.Request.Query["excludedDirs"].FirstOrDefault();
+            var excludedExts = ctx.Request.Query["excludedExts"].FirstOrDefault();
+            var includeRepoInfo = ParseBoolQuery(ctx.Request.Query["includeRepoInfo"].FirstOrDefault(), defaultValue: true);
+
+            try
+            {
+                var tree = core.Filesystem.GetTree(worktree, path, depth, includeHidden, excludedDirs, excludedExts, includeRepoInfo);
+                await WriteJsonAsync(ctx, 200, tree, BridgeJsonContext.Default.ListBridgeTreeNodeDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapGet("/fs/file", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktree = ctx.Request.Query["worktree"].FirstOrDefault();
+            var workspace = ctx.Request.Query["workspace"].FirstOrDefault();
+            var path = ctx.Request.Query["path"].FirstOrDefault();
+            long? maxBytes = long.TryParse(ctx.Request.Query["maxBytes"].FirstOrDefault(), out var m) ? m : null;
+
+            try
+            {
+                var file = await core.Filesystem.ReadFileAsync(worktree, workspace, path, maxBytes, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, file, BridgeJsonContext.Default.BridgeFileContentDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPut("/fs/file", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktree = ctx.Request.Query["worktree"].FirstOrDefault();
+            var workspace = ctx.Request.Query["workspace"].FirstOrDefault();
+            var path = ctx.Request.Query["path"].FirstOrDefault();
+
+            // Allow up to 12 MB JSON wrapper for 10 MB UTF-8 content payloads
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(
+                ctx,
+                BridgeJsonContext.Default.WriteBridgeFileRequest,
+                12 * 1024 * 1024);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var updated = await core.Filesystem.WriteFileAsync(worktree, workspace, path, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, updated, BridgeJsonContext.Default.BridgeFileContentDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/fs/scan", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktree = ctx.Request.Query["worktree"].FirstOrDefault();
+            var workspace = ctx.Request.Query["workspace"].FirstOrDefault();
+
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(
+                ctx,
+                BridgeJsonContext.Default.ScanBridgeFilesRequest,
+                1024 * 1024);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var result = await core.Filesystem.ScanFilesAsync(worktree, workspace, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, result, BridgeJsonContext.Default.ScanBridgeFilesResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapGet("/fs/search", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktree = ctx.Request.Query["worktree"].FirstOrDefault();
+            var workspace = ctx.Request.Query["workspace"].FirstOrDefault();
+            var q = ctx.Request.Query["q"].FirstOrDefault();
+            var caseSensitive = ParseBoolQuery(ctx.Request.Query["caseSensitive"].FirstOrDefault(), false);
+            var wholeWord = ParseBoolQuery(ctx.Request.Query["wholeWord"].FirstOrDefault(), false);
+            var useRegex = ParseBoolQuery(ctx.Request.Query["regex"].FirstOrDefault(), false);
+            var include = ctx.Request.Query["include"].FirstOrDefault();
+            var exclude = ctx.Request.Query["exclude"].FirstOrDefault();
+            var includeHidden = ParseBoolQuery(ctx.Request.Query["includeHidden"].FirstOrDefault(), false);
+            var excludedDirs = ctx.Request.Query["excludedDirs"].FirstOrDefault();
+            var excludedExts = ctx.Request.Query["excludedExts"].FirstOrDefault();
+            long? maxFileSizeBytes = long.TryParse(ctx.Request.Query["maxFileSizeBytes"].FirstOrDefault(), out var mfs) ? mfs : null;
+            int? maxResults = int.TryParse(ctx.Request.Query["maxResults"].FirstOrDefault(), out var mr) ? mr : null;
+            int? maxMatchesPerFile = int.TryParse(ctx.Request.Query["maxMatchesPerFile"].FirstOrDefault(), out var mpf) ? mpf : null;
+
+            try
+            {
+                var res = await core.Filesystem.SearchAsync(
+                    worktree, workspace, q, caseSensitive, wholeWord, useRegex,
+                    include, exclude, includeHidden, excludedDirs, excludedExts,
+                    maxFileSizeBytes, maxResults, maxMatchesPerFile, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, res, BridgeJsonContext.Default.BridgeSearchResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapGet("/fs/git-status", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktree = ctx.Request.Query["worktree"].FirstOrDefault();
+            var rootFolders = ParseCsvQuery(ctx.Request.Query["rootFolders"].FirstOrDefault());
+
+            try
+            {
+                var changes = await core.Filesystem.GetGitStatusAsync(worktree, rootFolders, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, changes, BridgeJsonContext.Default.ListBridgeGitChangeDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapGet("/fs/diff", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktree = ctx.Request.Query["worktree"].FirstOrDefault();
+            var workspace = ctx.Request.Query["workspace"].FirstOrDefault();
+            var path = ctx.Request.Query["path"].FirstOrDefault();
+
+            try
+            {
+                var diff = await core.Filesystem.GetFileDiffAsync(worktree, workspace, path, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, diff, BridgeJsonContext.Default.BridgeFileDiffDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapGet("/fs/watch", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktree = ctx.Request.Query["worktree"].FirstOrDefault();
+            var workspace = ctx.Request.Query["workspace"].FirstOrDefault();
+            var excludedDirs = ctx.Request.Query["excludedDirs"].FirstOrDefault();
+
+            WatchSubscription sub;
+            try
+            {
+                sub = core.Filesystem.SubscribeWatch(worktree, workspace, excludedDirs);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+                return;
+            }
+
+            PrepareSseResponse(ctx);
+            try
+            {
+                await WriteSseTextAsync(ctx, sub.ReadySse, ctx.RequestAborted);
+                if (sub.WarningSse is not null)
+                {
+                    await WriteSseTextAsync(ctx, sub.WarningSse, ctx.RequestAborted);
+                }
+
+                await PumpSseChannelAsync(ctx, sub.Channel, ctx.RequestAborted);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on client disconnect
+            }
+            finally
+            {
+                core.Filesystem.UnsubscribeWatch(sub);
+            }
+        });
+
+        // ─────────────────────────────────────────────────────────────────────
+        // Host-only: Multi-Repo Worktree Bridge (/worktrees/*)
+        // ─────────────────────────────────────────────────────────────────────
+
+        app.MapGet("/worktrees", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var rootFolders = ParseCsvQuery(ctx.Request.Query["rootFolders"].FirstOrDefault());
+            var includeStatus = ParseBoolQuery(ctx.Request.Query["includeStatus"].FirstOrDefault(), defaultValue: true);
+
+            try
+            {
+                var list = await core.Worktrees.ListWorktreesAsync(rootFolders, includeStatus, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, list, BridgeJsonContext.Default.ListBridgeWorktreeDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/worktrees", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.CreateBridgeWorktreeRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var (statusCode, created) = await core.Worktrees.CreateWorktreeAsync(req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, statusCode, created, BridgeJsonContext.Default.BridgeWorktreeDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        async Task HandleGetWorktreeAsync(HttpContext ctx)
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var rootFolders = ParseCsvQuery(ctx.Request.Query["rootFolders"].FirstOrDefault());
+
+            try
+            {
+                var wt = await core.Worktrees.GetWorktreeAsync(worktreeId, rootFolders, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, wt, BridgeJsonContext.Default.BridgeWorktreeDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        }
+
+        app.MapGet("/worktrees/{worktreeId}", HandleGetWorktreeAsync);
+        app.MapGet("/worktrees/{worktreeId}/status", HandleGetWorktreeAsync);
+
+        app.MapPost("/worktrees/{worktreeId}/merge-preview", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.MergeBridgeWorktreeRequest);
+            if (!ok)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var preview = await core.Worktrees.MergePreviewAsync(worktreeId, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, preview, BridgeJsonContext.Default.BridgeWorktreeMergePreviewDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/worktrees/{worktreeId}/merge", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.MergeBridgeWorktreeRequest);
+            if (!ok)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var (statusCode, result) = await core.Worktrees.MergeWorktreeAsync(worktreeId, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, statusCode, result, BridgeJsonContext.Default.BridgeWorktreeMergeResultDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapDelete("/worktrees/{worktreeId}", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var force = ParseBoolQuery(ctx.Request.Query["force"].FirstOrDefault(), defaultValue: false);
+            var deleteBranches = ParseBoolQuery(ctx.Request.Query["deleteBranches"].FirstOrDefault(), defaultValue: false);
+
+            try
+            {
+                await core.Worktrees.DeleteWorktreeAsync(worktreeId, force, deleteBranches, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, new OkResponse(true), BridgeJsonContext.Default.OkResponse);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        // ─────────────────────────────────────────────────────────────────────
+        // Host-only: Multi-Repo Inspection & Management (/repos/*)
+        // ─────────────────────────────────────────────────────────────────────
+
+        app.MapGet("/repos", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var rootFolders = ParseCsvQuery(ctx.Request.Query["rootFolders"].FirstOrDefault());
+
+            try
+            {
+                var snapshot = await core.Worktrees.GetReposSnapshotAsync(rootFolders, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, snapshot, BridgeJsonContext.Default.BridgeReposSnapshotDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/repos/init", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.InitBridgeReposRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var result = await core.Worktrees.InitReposAsync(req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, result, BridgeJsonContext.Default.InitBridgeReposResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/repos/bind-remote", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BindBridgeRepoRemoteRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var repo = await core.Worktrees.BindRepoRemoteAsync(req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, repo, BridgeJsonContext.Default.BridgeRepoInfoDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
             }
         });
 
@@ -532,8 +930,25 @@ public sealed class TerminalBridgeHost : IAsyncDisposable
         }
     }
 
-    private static Task WriteErrorAsync(HttpContext ctx, int statusCode, string message) =>
-        WriteJsonAsync(ctx, statusCode, new ErrorResponse(message), BridgeJsonContext.Default.ErrorResponse);
+    private static bool ParseBoolQuery(string? raw, bool defaultValue)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return defaultValue;
+        if (string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase) || raw == "1") return true;
+        if (string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase) || raw == "0") return false;
+        return defaultValue;
+    }
+
+    private static List<string>? ParseCsvQuery(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var list = raw
+            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+        return list.Count > 0 ? list : null;
+    }
+
+    private static Task WriteErrorAsync(HttpContext ctx, int statusCode, string message, string? code = null) =>
+        WriteJsonAsync(ctx, statusCode, new ErrorResponse(message, Code: code), BridgeJsonContext.Default.ErrorResponse);
 
     private static async Task WriteJsonAsync<T>(HttpContext ctx, int statusCode, T value, JsonTypeInfo<T> typeInfo)
     {

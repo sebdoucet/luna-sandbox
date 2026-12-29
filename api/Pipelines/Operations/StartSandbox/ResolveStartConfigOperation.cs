@@ -1,5 +1,6 @@
 using Luna.NetCore.Pipeline;
 using Luna.NetCore.Results;
+using LunaSandboxApi.Models;
 using LunaSandboxApi.Pipelines.Models;
 using LunaSandboxApi.Pipelines.Operations.Shared;
 using LunaSandboxApi.Repositories;
@@ -42,6 +43,24 @@ public sealed class ResolveStartConfigOperation(
         {
             context.Fail(LunaError.Internal($"Configured workspace path does not exist: {cfg.LocalPath}"));
             return;
+        }
+
+        var worktreesCfg = cfg.Worktrees ?? new SandboxWorktreesConfig();
+        if (string.Equals(worktreesCfg.WorktreesMountMode, SandboxWorktreeMountModes.HostPath, StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(worktreesCfg.HostWorktreesPath) || !docker.HostDirectoryExists(worktreesCfg.HostWorktreesPath))
+            {
+                context.Fail(LunaError.Validation($"Configured host worktrees path does not exist: {worktreesCfg.HostWorktreesPath}"));
+                return;
+            }
+
+            bag.IsNamedWorktreesVolume = false;
+            bag.WorktreesVolumeMount = $"{worktreesCfg.HostWorktreesPath}:/luna-worktrees";
+        }
+        else
+        {
+            bag.IsNamedWorktreesVolume = true;
+            bag.WorktreesVolumeMount = $"{SandboxHelpers.GetWorktreesVolumeName(cfg.WorkspaceId)}:/luna-worktrees";
         }
 
         bag.NormalizedConfig = cfg;

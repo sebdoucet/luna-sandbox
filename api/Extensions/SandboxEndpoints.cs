@@ -102,6 +102,8 @@ public static class SandboxEndpoints
             (await mgr.GetContainerLogsAsync(workspaceId, ct)).ToHttpResult());
 
         wsGroup.MapSandboxSessionEndpoints();
+        wsGroup.MapSandboxFilesystemEndpoints();
+        wsGroup.MapSandboxWorktreeEndpoints();
 
         return app;
     }

@@ -36,18 +36,29 @@ public sealed class RunSandboxContainerOperation(
             SandboxSignalCatalog.IntersectAllowed(signalOptions.Value.AllowedTypes, wsSubset)
                 .OrderBy(x => x, StringComparer.Ordinal));
 
+        var mountMode = string.IsNullOrWhiteSpace(cfg.Worktrees?.WorktreesMountMode)
+            ? SandboxWorktreeMountModes.Volume
+            : cfg.Worktrees.WorktreesMountMode;
+
         var runArgs = new List<string>
         {
             "run", "-d",
             "--name", bag.ContainerName,
             "--label", $"luna.workspace.id={cfg.WorkspaceId}",
             "--label", $"luna.config.version={bag.EffectiveImageVersion}",
+            "--label", $"luna.worktrees.mode={mountMode}",
             "--add-host", "host.docker.internal:host-gateway",
             "-p", $"127.0.0.1:{cfg.TerminalPort}:7681",
             "-v", $"{cfg.LocalPath}:/workspace",
             "-e", $"LUNA_BRIDGE_ADMIN_TOKEN={bridgeAdminToken}",
-            "-e", $"LUNA_ALLOWED_TERMINAL_SIGNALS={effectiveAllowedSignals}"
+            "-e", $"LUNA_ALLOWED_TERMINAL_SIGNALS={effectiveAllowedSignals}",
+            "-e", "LUNA_WORKTREES_DIR=/luna-worktrees"
         };
+
+        if (!string.IsNullOrWhiteSpace(bag.WorktreesVolumeMount))
+        {
+            runArgs.AddRange(["-v", bag.WorktreesVolumeMount]);
+        }
 
         foreach (var vol in bag.VolumeMounts)
         {
@@ -76,7 +87,8 @@ public sealed class RunSandboxContainerOperation(
             {
                 if (string.IsNullOrWhiteSpace(k)
                     || string.Equals(k, "LUNA_BRIDGE_ADMIN_TOKEN", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(k, "LUNA_ALLOWED_TERMINAL_SIGNALS", StringComparison.OrdinalIgnoreCase))
+                    || string.Equals(k, "LUNA_ALLOWED_TERMINAL_SIGNALS", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(k, "LUNA_WORKTREES_DIR", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

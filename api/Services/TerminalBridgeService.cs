@@ -19,7 +19,7 @@ public sealed class TerminalBridgeService(
     ISandboxSessionGroupRepository sessionGroups,
     ISandboxSessionRepository sessions,
     ISandboxRuntimeStateStore runtimeState,
-    IDockerClientRepository docker,
+    ISandboxBridgeClient bridgeClient,
     ITerminalBridgeRepository bridge,
     ISignalSpamManager spamManager,
     TerminalSignalQueueHub queueHub,
@@ -101,7 +101,7 @@ public sealed class TerminalBridgeService(
 
             if (res.StatusCode == HttpStatusCode.NotFound)
             {
-                var fallback = await EnsureLocalGroupAsync(wsId, req.WorkitemId, req.Title, req.Id, ct);
+                var fallback = await EnsureLocalGroupAsync(wsId, req.WorkitemId, req.Title, req.Id, req.WorktreeId, ct);
                 if (!fallback.IsSuccess) return fallback.Error!.Value;
                 return new RawJsonPayload(201, JsonSerializer.Serialize(fallback.Value!.ToDto(), CamelJson));
             }
@@ -111,7 +111,10 @@ public sealed class TerminalBridgeService(
                 var dto = JsonSerializer.Deserialize<SessionGroupDto>(res.Body, CamelJson);
                 if (dto is not null && !string.IsNullOrWhiteSpace(dto.Id))
                 {
-                    await sessionGroups.UpsertGroupAsync(dto.FromDto(wsId), ct);
+                    var effectiveWorktree = NormalizeOptionalWorktreeId(dto.WorktreeId) ?? NormalizeOptionalWorktreeId(req.WorktreeId);
+                    var record = dto.FromDto(wsId) with { WorktreeId = effectiveWorktree };
+                    await sessionGroups.UpsertGroupAsync(record, ct);
+                    return new RawJsonPayload((int)res.StatusCode, JsonSerializer.Serialize(record.ToDto(), CamelJson));
                 }
             }
             return new RawJsonPayload((int)res.StatusCode, res.Body);
@@ -150,7 +153,11 @@ public sealed class TerminalBridgeService(
                     var dto = JsonSerializer.Deserialize<SessionGroupDto>(res.Body, CamelJson);
                     if (dto is not null && !string.IsNullOrWhiteSpace(dto.Id))
                     {
-                        await sessionGroups.UpsertGroupAsync(dto.FromDto(wsId), ct);
+                        var persistedGroup = await sessionGroups.GetGroupAsync(wsId, dto.Id, ct);
+                        var effectiveWorktree = NormalizeOptionalWorktreeId(dto.WorktreeId) ?? persistedGroup?.WorktreeId;
+                        var record = dto.FromDto(wsId) with { WorktreeId = effectiveWorktree };
+                        await sessionGroups.UpsertGroupAsync(record, ct);
+                        return new RawJsonPayload((int)res.StatusCode, JsonSerializer.Serialize(record.ToDto(), CamelJson));
                     }
                     return new RawJsonPayload((int)res.StatusCode, res.Body);
                 }
@@ -260,6 +267,7 @@ public sealed class TerminalBridgeService(
         string workspaceId,
         string? folder,
         string? umbrellaId,
+        string? worktreeId = null,
         CancellationToken ct = default)
     {
         var idRes = SandboxHelpers.NormalizeWorkspaceId(workspaceId);
@@ -289,7 +297,7 @@ public sealed class TerminalBridgeService(
             }
         }
 
-        var merged = await ReconcileAndBuildSessionListAsync(wsId, liveArray, folder, umbrellaId, ct);
+        var merged = await ReconcileAndBuildSessionListAsync(wsId, liveArray, folder, umbrellaId, worktreeId, ct);
         return new RawJsonPayload(200, merged.ToJsonString(CamelJson));
     }
 
@@ -298,10 +306,34 @@ public sealed class TerminalBridgeService(
         CreateTerminalSessionRequestDto req,
         CancellationToken ct = default)
     {
-        var portRes = await ResolvePortAsync(workspaceId, ct);
+        var idRes = SandboxHelpers.NormalizeWorkspaceId(workspaceId);
+        if (!idRes.IsSuccess) return idRes.Error!.Value;
+        var wsId = idRes.Value!;
+
+        var requestedWorktreeId = NormalizeOptionalWorktreeId(req.WorktreeId);
+
+        // Critical isolation guard: never allow non-main worktree sessions to fall through to a legacy pre-WT-003 bridge
+        if (IsNonMainWorktree(requestedWorktreeId))
+        {
+            var cap = await bridgeClient.CheckCapabilityAsync(wsId, BridgeCapability.Worktrees, ct);
+            if (cap.UpgradeRequired)
+            {
+                return SandboxBridgeClient.CreateUpgradeRequiredPayload(wsId, BridgeCapability.Worktrees);
+            }
+            if (cap.IsOffline)
+            {
+                return SandboxBridgeClient.CreateOfflinePayload(wsId);
+            }
+        }
+
+        var portRes = await ResolvePortAsync(wsId, ct);
         if (!portRes.IsSuccess) return portRes.Error!.Value;
-        var wsId = workspaceId.Trim().ToLowerInvariant();
-        var normalizedReq = req with { Command = NormalizeAntigravityAutoCommand(req.Command) };
+
+        var normalizedReq = req with
+        {
+            Command = NormalizeAntigravityAutoCommand(req.Command),
+            WorktreeId = requestedWorktreeId
+        };
 
         try
         {
@@ -316,6 +348,24 @@ public sealed class TerminalBridgeService(
                 ? await PersistAndEnrichCreatedSessionJsonAsync(wsId, res.Body, normalizedReq, ct)
                 : res.Body;
             return new RawJsonPayload((int)res.StatusCode, body);
+        }
+        catch (HttpRequestException ex)
+        {
+            bridgeClient.InvalidateHealthCache(wsId);
+            if (IsNonMainWorktree(requestedWorktreeId))
+            {
+                return SandboxBridgeClient.CreateOfflinePayload(wsId);
+            }
+            return LunaError.BadGateway($"Terminal bridge unreachable: {ex.Message}");
+        }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            bridgeClient.InvalidateHealthCache(wsId);
+            if (IsNonMainWorktree(requestedWorktreeId))
+            {
+                return SandboxBridgeClient.CreateOfflinePayload(wsId);
+            }
+            return LunaError.BadGateway($"Terminal bridge unreachable: {ex.Message}");
         }
         catch (Exception ex)
         {
@@ -339,6 +389,21 @@ public sealed class TerminalBridgeService(
             return LunaError.NotFound($"Session \"{sessionId}\" was not found in SQLite.");
         }
 
+        var persistedWorktreeId = NormalizeOptionalWorktreeId(persisted.WorktreeId);
+
+        if (IsNonMainWorktree(persistedWorktreeId))
+        {
+            var cap = await bridgeClient.CheckCapabilityAsync(wsId, BridgeCapability.Worktrees, ct);
+            if (cap.UpgradeRequired)
+            {
+                return SandboxBridgeClient.CreateUpgradeRequiredPayload(wsId, BridgeCapability.Worktrees);
+            }
+            if (cap.IsOffline)
+            {
+                return SandboxBridgeClient.CreateOfflinePayload(wsId);
+            }
+        }
+
         var portRes = await ResolvePortAsync(wsId, ct);
         if (!portRes.IsSuccess) return portRes.Error!.Value;
 
@@ -351,7 +416,8 @@ public sealed class TerminalBridgeService(
             Folder: persisted.Folder,
             UmbrellaId: persisted.UmbrellaId,
             Context: persisted.Context?.ToDto(),
-            Id: persisted.SessionId);
+            Id: persisted.SessionId,
+            WorktreeId: persistedWorktreeId);
 
         try
         {
@@ -370,6 +436,24 @@ public sealed class TerminalBridgeService(
 
             var body = await PersistAndEnrichCreatedSessionJsonAsync(wsId, res.Body, createReq, ct);
             return new RawJsonPayload(200, body);
+        }
+        catch (HttpRequestException ex)
+        {
+            bridgeClient.InvalidateHealthCache(wsId);
+            if (IsNonMainWorktree(persistedWorktreeId))
+            {
+                return SandboxBridgeClient.CreateOfflinePayload(wsId);
+            }
+            return LunaError.BadGateway($"Terminal bridge unreachable: {ex.Message}");
+        }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            bridgeClient.InvalidateHealthCache(wsId);
+            if (IsNonMainWorktree(persistedWorktreeId))
+            {
+                return SandboxBridgeClient.CreateOfflinePayload(wsId);
+            }
+            return LunaError.BadGateway($"Terminal bridge unreachable: {ex.Message}");
         }
         catch (Exception ex)
         {
@@ -497,6 +581,7 @@ public sealed class TerminalBridgeService(
                 effectiveContext.WorkitemId,
                 effectiveContext.WorkitemTitle,
                 resolvedUmbrella,
+                null,
                 ct);
             if (grp.IsSuccess)
             {
@@ -615,17 +700,20 @@ public sealed class TerminalBridgeService(
             return Microsoft.AspNetCore.Http.Results.Empty;
         }
 
-        var lifetime = httpContext.RequestServices.GetRequiredService<IHostApplicationLifetime>();
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.ApplicationStopping);
+        var lifetime = httpContext.RequestServices?.GetService<IHostApplicationLifetime>();
+        using var linkedCts = lifetime is not null
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.ApplicationStopping)
+            : CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         try
         {
-            await bridge.ProxyEventStreamAsync(
+            await bridge.ProxyEventStreamWithStatusAsync(
                 rev!.TerminalPort,
                 $"/sessions/{Uri.EscapeDataString(sessionId)}/stream",
                 httpContext.Response,
                 linkedCts.Token,
-                adminToken);
+                adminToken,
+                tokenCt => bridgeClient.TryRecoverAdminTokenFromDockerAsync(wsId, tokenCt));
         }
         catch (OperationCanceledException)
         {
@@ -752,66 +840,24 @@ public sealed class TerminalBridgeService(
         }
     }
 
-    private async Task<BridgeHttpResponse> SendBridgeJsonWithTokenRecoveryAsync(
+    private Task<BridgeHttpResponse> SendBridgeJsonWithTokenRecoveryAsync(
         string workspaceId,
         int terminalPort,
         HttpMethod method,
         string pathAndQuery,
         string? jsonBody,
-        CancellationToken ct)
-    {
-        var token = await GetOrRecoverAdminTokenAsync(workspaceId, ct);
-        var res = await bridge.SendJsonAsync(terminalPort, method, pathAndQuery, jsonBody, ct, token);
-        if (res.StatusCode == HttpStatusCode.Forbidden)
-        {
-            var recovered = await TryRecoverBridgeAdminTokenFromDockerAsync(workspaceId, ct);
-            if (!string.IsNullOrWhiteSpace(recovered) && !string.Equals(recovered, token, StringComparison.Ordinal))
-            {
-                res = await bridge.SendJsonAsync(terminalPort, method, pathAndQuery, jsonBody, ct, recovered);
-            }
-        }
-        return res;
-    }
+        CancellationToken ct) =>
+        bridgeClient.SendJsonWithTokenRecoveryAsync(workspaceId, terminalPort, method, pathAndQuery, jsonBody, ct);
 
-    private async Task<string?> GetOrRecoverAdminTokenAsync(string workspaceId, CancellationToken ct)
-    {
-        var token = runtimeState.GetBridgeAdminToken(workspaceId);
-        if (!string.IsNullOrWhiteSpace(token)) return token;
-        return await TryRecoverBridgeAdminTokenFromDockerAsync(workspaceId, ct);
-    }
+    private Task<string?> GetOrRecoverAdminTokenAsync(string workspaceId, CancellationToken ct) =>
+        bridgeClient.GetOrRecoverAdminTokenAsync(workspaceId, ct);
 
-    private async Task<string?> TryRecoverBridgeAdminTokenFromDockerAsync(string workspaceId, CancellationToken ct)
-    {
-        try
-        {
-            var containerName = SandboxHelpers.GetContainerName(workspaceId);
-            var inspect = await docker.RunAsync(
-                ["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", containerName],
-                null,
-                ct);
-            if (inspect.ExitCode != 0 || string.IsNullOrWhiteSpace(inspect.Output)) return null;
+    private static string? NormalizeOptionalWorktreeId(string? worktreeId) =>
+        string.IsNullOrWhiteSpace(worktreeId) ? null : worktreeId.Trim();
 
-            const string prefix = "LUNA_BRIDGE_ADMIN_TOKEN=";
-            foreach (var rawLine in inspect.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var line = rawLine.Trim();
-                if (line.StartsWith(prefix, StringComparison.Ordinal))
-                {
-                    var token = line[prefix.Length..].Trim();
-                    if (!string.IsNullOrEmpty(token))
-                    {
-                        runtimeState.SetBridgeAdminToken(workspaceId, token);
-                        return token;
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // Best effort
-        }
-        return null;
-    }
+    private static bool IsNonMainWorktree(string? worktreeId) =>
+        !string.IsNullOrWhiteSpace(worktreeId)
+        && !string.Equals(worktreeId.Trim(), "main", StringComparison.OrdinalIgnoreCase);
 
     private async Task<LunaResult<int>> ResolvePortAsync(string workspaceId, CancellationToken ct)
     {
@@ -832,17 +878,21 @@ public sealed class TerminalBridgeService(
         try
         {
             var bridgeGroups = JsonSerializer.Deserialize<List<SessionGroupDto>>(bridgeJson, CamelJson) ?? [];
+            var existingPersisted = await sessionGroups.ListGroupsAsync(workspaceId, ct);
+            var existingById = existingPersisted.ToDictionary(g => g.Id, StringComparer.OrdinalIgnoreCase);
             var byId = new Dictionary<string, SessionGroupDto>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var dto in bridgeGroups)
             {
                 if (string.IsNullOrWhiteSpace(dto.Id)) continue;
-                byId[dto.Id] = dto;
-                await sessionGroups.UpsertGroupAsync(dto.FromDto(workspaceId), ct);
+                existingById.TryGetValue(dto.Id, out var existing);
+                var mergedWorktreeId = NormalizeOptionalWorktreeId(dto.WorktreeId) ?? existing?.WorktreeId;
+                var mergedDto = dto with { WorktreeId = mergedWorktreeId };
+                byId[dto.Id] = mergedDto;
+                await sessionGroups.UpsertGroupAsync(mergedDto.FromDto(workspaceId), ct);
             }
 
-            var persisted = await sessionGroups.ListGroupsAsync(workspaceId, ct);
-            foreach (var rec in persisted)
+            foreach (var rec in existingPersisted)
             {
                 if (!byId.ContainsKey(rec.Id))
                 {
@@ -866,6 +916,7 @@ public sealed class TerminalBridgeService(
         string workitemId,
         string? title,
         string? preferredId = null,
+        string? worktreeId = null,
         CancellationToken ct = default)
     {
         var wi = (workitemId ?? string.Empty).Trim();
@@ -877,13 +928,17 @@ public sealed class TerminalBridgeService(
         var normalizedTitle = string.IsNullOrWhiteSpace(title)
             ? $"Workitem {wi}"
             : title.Trim()[..Math.Min(title.Trim().Length, 120)];
+        var normalizedWorktreeId = NormalizeOptionalWorktreeId(worktreeId);
 
         var existing = await sessionGroups.FindGroupByWorkitemAsync(workspaceId, wi, ct);
         if (existing is not null)
         {
-            if (!string.IsNullOrWhiteSpace(title) && !string.Equals(existing.Title, normalizedTitle, StringComparison.Ordinal))
+            var nextTitle = !string.IsNullOrWhiteSpace(title) ? normalizedTitle : existing.Title;
+            var nextWorktreeId = normalizedWorktreeId ?? existing.WorktreeId;
+            if (!string.Equals(existing.Title, nextTitle, StringComparison.Ordinal)
+                || !string.Equals(existing.WorktreeId, nextWorktreeId, StringComparison.Ordinal))
             {
-                return await sessionGroups.UpsertGroupAsync(existing with { Title = normalizedTitle }, ct);
+                return await sessionGroups.UpsertGroupAsync(existing with { Title = nextTitle, WorktreeId = nextWorktreeId }, ct);
             }
             return existing;
         }
@@ -899,7 +954,8 @@ public sealed class TerminalBridgeService(
             WorkitemId: wi,
             Title: normalizedTitle,
             Status: "active",
-            CreatedAt: DateTime.UtcNow.ToString("O"));
+            CreatedAt: DateTime.UtcNow.ToString("O"),
+            WorktreeId: normalizedWorktreeId);
         return await sessionGroups.UpsertGroupAsync(created, ct);
     }
 
@@ -917,6 +973,8 @@ public sealed class TerminalBridgeService(
 
             var bridgeFolder = obj["folder"]?.GetValue<string>();
             var bridgeUmbrella = obj["umbrellaId"]?.GetValue<string>();
+            var bridgeWorktreeId = NormalizeOptionalWorktreeId(obj["worktreeId"]?.GetValue<string>());
+            var resolvedWorktreeId = bridgeWorktreeId ?? NormalizeOptionalWorktreeId(req.WorktreeId);
             var hasBridgeContext = obj["context"] is JsonObject;
 
             var effectiveFolder = !string.IsNullOrWhiteSpace(bridgeFolder) ? bridgeFolder : req.Folder;
@@ -932,7 +990,7 @@ public sealed class TerminalBridgeService(
 
             if (resolvedFolder == "workitem" && resolvedUmbrella is null && !string.IsNullOrWhiteSpace(effectiveContext?.WorkitemId))
             {
-                var grp = await EnsureLocalGroupAsync(workspaceId, effectiveContext.WorkitemId, effectiveContext.WorkitemTitle, null, ct);
+                var grp = await EnsureLocalGroupAsync(workspaceId, effectiveContext.WorkitemId, effectiveContext.WorkitemTitle, null, resolvedWorktreeId, ct);
                 if (grp.IsSuccess) resolvedUmbrella = grp.Value.Id;
             }
 
@@ -960,7 +1018,9 @@ public sealed class TerminalBridgeService(
                 ActivityState: activityState,
                 ExitCode: obj["exitCode"]?.GetValue<int?>(),
                 CreatedAt: createdAt,
-                LastActivityAt: lastActivityAt);
+                LastActivityAt: lastActivityAt,
+                OutputHistory: null,
+                WorktreeId: resolvedWorktreeId);
 
             await sessions.UpsertSessionAsync(record, ct);
             return ToSessionJsonObject(record).ToJsonString(CamelJson);
@@ -976,6 +1036,7 @@ public sealed class TerminalBridgeService(
         JsonArray? liveArray,
         string? folderFilter,
         string? umbrellaFilter,
+        string? worktreeFilter,
         CancellationToken ct)
     {
         var persistedList = await sessions.ListSessionsAsync(workspaceId, ct: ct);
@@ -1009,6 +1070,9 @@ public sealed class TerminalBridgeService(
                     : null;
                 var resolvedCtx = bridgeCtx ?? storedMeta?.Context ?? existing?.Context;
 
+                var resolvedWorktreeId = NormalizeOptionalWorktreeId(obj["worktreeId"]?.GetValue<string>())
+                    ?? existing?.WorktreeId;
+
                 var nowIso = DateTime.UtcNow.ToString("O");
                 var createdAt = existing?.CreatedAt ?? obj["createdAt"]?.GetValue<string>() ?? nowIso;
                 var lastActivityAt = PickLatestIso(obj["lastActivityAt"]?.GetValue<string>(), PickLatestIso(existing?.LastActivityAt, createdAt)) ?? nowIso;
@@ -1032,7 +1096,8 @@ public sealed class TerminalBridgeService(
                     ExitCode: obj["exitCode"]?.GetValue<int?>(),
                     CreatedAt: createdAt,
                     LastActivityAt: lastActivityAt,
-                    OutputHistory: existing?.OutputHistory);
+                    OutputHistory: existing?.OutputHistory,
+                    WorktreeId: resolvedWorktreeId);
 
                 await sessions.UpsertSessionAsync(record, ct);
                 mergedRecords.Add(record);
@@ -1062,6 +1127,7 @@ public sealed class TerminalBridgeService(
             mergedRecords.Add(exitedRecord);
         }
 
+        var normalizedWorktreeFilter = NormalizeOptionalWorktreeId(worktreeFilter);
         var result = new JsonArray();
         foreach (var rec in mergedRecords
             .OrderBy(r => r.CreatedAt, StringComparer.Ordinal)
@@ -1076,6 +1142,13 @@ public sealed class TerminalBridgeService(
                 !string.Equals(rec.UmbrellaId, umbrellaFilter.Trim(), StringComparison.OrdinalIgnoreCase))
             {
                 continue;
+            }
+            if (normalizedWorktreeFilter is not null)
+            {
+                var matchesWorktree = string.Equals(normalizedWorktreeFilter, "main", StringComparison.OrdinalIgnoreCase)
+                    ? string.IsNullOrWhiteSpace(rec.WorktreeId) || string.Equals(rec.WorktreeId, "main", StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(rec.WorktreeId, normalizedWorktreeFilter, StringComparison.OrdinalIgnoreCase);
+                if (!matchesWorktree) continue;
             }
 
             result.Add(ToSessionJsonObject(rec));
@@ -1124,7 +1197,8 @@ public sealed class TerminalBridgeService(
             ["activityState"] = rec.ActivityState,
             ["exitCode"] = rec.ExitCode,
             ["createdAt"] = rec.CreatedAt,
-            ["lastActivityAt"] = rec.LastActivityAt
+            ["lastActivityAt"] = rec.LastActivityAt,
+            ["worktreeId"] = rec.WorktreeId
         };
         return obj;
     }

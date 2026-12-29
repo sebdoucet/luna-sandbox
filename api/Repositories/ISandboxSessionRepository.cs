@@ -8,6 +8,7 @@ public interface ISandboxSessionRepository
         string workspaceId,
         string? folder = null,
         string? umbrellaId = null,
+        string? worktreeId = null,
         CancellationToken ct = default);
 
     Task<PersistedSessionRecord?> GetSessionAsync(

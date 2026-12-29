@@ -29,15 +29,18 @@ public static class ServiceCollectionExtensions
                 options.DatabasePath = configuration[$"{SandboxHostOptions.SectionName}:DatabasePath"] ?? "data/sandbox.db";
             })
             .AddMigration<SandboxSchemaMigration>()
-            .AddMigration<PersistentSandboxStateMigration>();
+            .AddMigration<PersistentSandboxStateMigration>()
+            .AddMigration<SandboxWorktreesMigration>();
 
         services.AddSingleton<ISandboxRevisionRepository, SqliteSandboxRevisionRepository>();
         services.AddSingleton<ISandboxSessionGroupRepository, SqliteSandboxSessionGroupRepository>();
         services.AddSingleton<ISandboxSessionRepository, SqliteSandboxSessionRepository>();
         services.AddSingleton<ISandboxSignalPolicyRepository, SqliteSandboxSignalPolicyRepository>();
+        services.AddSingleton<ISandboxWorktreeRepository, SqliteSandboxWorktreeRepository>();
         services.AddSingleton<IDockerClientRepository, DockerClientRepository>();
         services.AddSingleton<ITerminalBridgeRepository, TerminalBridgeRepository>();
         services.AddSingleton<ISandboxRuntimeStateStore, SqliteSandboxRuntimeStateStore>();
+        services.AddSingleton<ISandboxBridgeClient, SandboxBridgeClient>();
 
         // Terminal signal authorization strategy chain, spam manager, per-terminal async queues & outbound SSE relay
         services.AddSingleton<ISignalAuthorizationStrategy, SignalTypeWhitelistStrategy>();
@@ -59,6 +62,8 @@ public static class ServiceCollectionExtensions
 
         services.AddScoped<SandboxManagerService>();
         services.AddScoped<TerminalBridgeService>();
+        services.AddScoped<SandboxFilesystemService>();
+        services.AddScoped<SandboxWorktreeService>();
 
         services.AddLunaCors();
 

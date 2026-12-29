@@ -21,6 +21,14 @@ public interface ITerminalBridgeRepository
         CancellationToken ct = default,
         string? adminToken = null);
 
+    Task<HttpStatusCode> ProxyEventStreamWithStatusAsync(
+        int terminalPort,
+        string pathAndQuery,
+        HttpResponse targetResponse,
+        CancellationToken ct = default,
+        string? adminToken = null,
+        Func<CancellationToken, Task<string?>>? recoverAdminTokenAsync = null);
+
     Task<HttpStatusCode> StreamSignalsAsync(
         int terminalPort,
         long? lastEventId,

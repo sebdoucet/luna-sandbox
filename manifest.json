@@ -2,9 +2,9 @@
   "id": "sandbox",
   "name": "Sandbox & Terminals",
   "version": "0.1.0",
-  "description": "Docker-backed isolated development sandboxes, container lifecycle, and interactive PTY terminal sessions.",
+  "description": "Docker-backed isolated development sandboxes, PTY terminal sessions, and worktree-scoped Filesystem & Multi-Repo Worktree Bridge.",
   "autoStart": true,
-  "capabilities": ["http", "sse", "bus-client", "bus-logs"],
+  "capabilities": ["http", "sse", "bus-client", "bus-logs", "fs-bridge", "worktrees"],
 
   "routing": {
     "prefixes": ["/api/sandboxes"],
@@ -48,7 +48,8 @@
       "limits": { "cpu": "1000m", "memory": "1Gi" }
     },
     "volumes": [
-      { "name": "sandbox-data", "mountPath": "/app/data", "pvcSize": "1Gi" }
+      { "name": "sandbox-data", "mountPath": "/app/data", "pvcSize": "1Gi" },
+      { "name": "luna-worktrees", "mountPath": "/luna-worktrees", "pvcSize": "20Gi" }
     ],
     "env": {
       "Sandbox__DatabasePath": "/app/data/sandbox.db"
@@ -57,7 +58,7 @@
 
   "bus": {
     "exchanges": ["shell.events", "sandbox.signals", "observability.logs", "observability.control"],
-    "publishes": ["logs.sandbox.*", "sandbox.session.*", "sandbox.signal.*"],
+    "publishes": ["logs.sandbox.*", "sandbox.session.*", "sandbox.signal.*", "sandbox.worktree.*"],
     "subscribes": ["logs.sandbox.set-level"]
   },
 
