@@ -7,7 +7,8 @@ public sealed class SandboxHostOptions
     public const string SectionName = "Sandbox";
 
     public string DatabasePath { get; set; } = "data/sandbox.db";
-
+    public string? DataProtectionKeysPath { get; set; }
+    public string? SshKeygenExecutable { get; set; }
     public string DockerContextRoot { get; set; } = "..";
     public int BasePort { get; set; } = 7681;
 }
@@ -41,6 +42,39 @@ public static class SandboxWorktreeStatuses
     public const string Broken = "broken";
 }
 
+public static class SandboxSshModes
+{
+    public const string None = "none";
+    public const string ContainerKey = "container-key";
+    // Reserved for future SSH proxy support:
+    // public const string SshProxy = "ssh-proxy";
+}
+
+public static class SandboxSshHostKeyPolicies
+{
+    public const string AcceptNew = "accept-new";
+    public const string Yes = "yes";
+}
+
+public sealed record SandboxGitConfig(
+    string? UserName = null,
+    string? UserEmail = null,
+    string SshMode = SandboxSshModes.ContainerKey,
+    string StrictHostKeyChecking = SandboxSshHostKeyPolicies.AcceptNew
+);
+
+public sealed record SandboxSshKeyRecord(
+    string WorkspaceId,
+    string SshMode,
+    string Algorithm,
+    string Fingerprint,
+    string PublicKey,
+    string ProtectedPrivateKey,
+    string StrictHostKeyChecking,
+    string CreatedAtUtc,
+    string UpdatedAtUtc
+);
+
 public sealed record SandboxWorktreesConfig(
     string DefaultWorktree = "main",
     string WorktreesMountMode = SandboxWorktreeMountModes.Volume,
@@ -60,7 +94,8 @@ public sealed record SandboxRuntimeConfig(
     int TerminalPort,
     Dictionary<string, string>? ExtraEnv = null,
     SandboxWorktreesConfig? Worktrees = null,
-    IReadOnlyList<string>? RootFolders = null
+    IReadOnlyList<string>? RootFolders = null,
+    SandboxGitConfig? Git = null
 );
 
 public sealed record SandboxRevisionRecord(
@@ -95,7 +130,8 @@ public sealed record SandboxRuntimeStatus(
     bool WorktreesSupported = false,
     string? BridgeVersion = null,
     bool BridgeUpgradeRequired = false,
-    string? WorktreesDir = null
+    string? WorktreesDir = null,
+    bool GitOpsSupported = false
 );
 
 public sealed record BridgeHealthProbe(
@@ -111,7 +147,8 @@ public sealed record BridgeHealthProbe(
     bool FsSupported = false,
     bool WorktreesSupported = false,
     string? WorktreesDir = null,
-    string? BridgeVersion = null
+    string? BridgeVersion = null,
+    bool GitOpsSupported = false
 );
 
 public sealed record WorktreeRepoStateRecord(

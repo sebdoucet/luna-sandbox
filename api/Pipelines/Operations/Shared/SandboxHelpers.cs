@@ -58,6 +58,9 @@ public static class SandboxHelpers
         var rootFoldersRes = ValidateAndNormalizeRootFolders(config.RootFolders);
         if (!rootFoldersRes.IsSuccess) return rootFoldersRes.Error!.Value;
 
+        var gitRes = ValidateAndNormalizeGitConfig(config.Git);
+        if (!gitRes.IsSuccess) return gitRes.Error!.Value;
+
         var id = idResult.Value!;
         return config with
         {
@@ -68,8 +71,96 @@ public static class SandboxHelpers
             Proxy = config.Proxy ?? new SandboxProxyConfig(),
             ConfigVersion = Math.Max(1, config.ConfigVersion),
             Worktrees = worktreesRes.Value!,
-            RootFolders = rootFoldersRes.Value
+            RootFolders = rootFoldersRes.Value,
+            Git = gitRes.Value
         };
+    }
+
+    public static LunaResult<SandboxGitConfig?> ValidateAndNormalizeGitConfig(SandboxGitConfig? raw)
+    {
+        if (raw is null) return LunaResult<SandboxGitConfig?>.Success(null);
+
+        string? userName = null;
+        if (raw.UserName is not null)
+        {
+            if (ContainsAsciiControlChars(raw.UserName))
+            {
+                return LunaError.Validation("Git userName contains invalid control characters.");
+            }
+            var trimmedName = raw.UserName.Trim();
+            if (trimmedName.Length > 120)
+            {
+                return LunaError.Validation("Git userName must be 120 characters or fewer.");
+            }
+            userName = trimmedName.Length > 0 ? trimmedName : null;
+        }
+
+        string? userEmail = null;
+        if (raw.UserEmail is not null)
+        {
+            if (ContainsAsciiControlChars(raw.UserEmail))
+            {
+                return LunaError.Validation("Git userEmail contains invalid control characters.");
+            }
+            var trimmedEmail = raw.UserEmail.Trim();
+            if (trimmedEmail.Length > 0)
+            {
+                if (trimmedEmail.Length > 254)
+                {
+                    return LunaError.Validation("Git userEmail must be 254 characters or fewer.");
+                }
+                if (trimmedEmail.Any(ch => char.IsWhiteSpace(ch) || ch is '<' or '>'))
+                {
+                    return LunaError.Validation("Git userEmail must not contain whitespace or angle brackets.");
+                }
+
+                var atIdx = trimmedEmail.IndexOf('@');
+                if (atIdx <= 0 || atIdx != trimmedEmail.LastIndexOf('@') || atIdx >= trimmedEmail.Length - 1)
+                {
+                    return LunaError.Validation("Git userEmail must contain a single '@' with non-empty local and domain parts.");
+                }
+
+                var local = trimmedEmail[..atIdx];
+                var domain = trimmedEmail[(atIdx + 1)..];
+                if (local.StartsWith('.') || local.EndsWith('.') || domain.StartsWith('.') || domain.EndsWith('.'))
+                {
+                    return LunaError.Validation("Git userEmail local and domain parts must not start or end with '.'.");
+                }
+
+                userEmail = trimmedEmail;
+            }
+        }
+
+        var sshMode = string.IsNullOrWhiteSpace(raw.SshMode)
+            ? SandboxSshModes.ContainerKey
+            : raw.SshMode.Trim().ToLowerInvariant();
+        if (sshMode is not (SandboxSshModes.None or SandboxSshModes.ContainerKey))
+        {
+            return LunaError.Validation($"Unsupported SshMode \"{raw.SshMode}\". Expected \"none\" or \"container-key\".");
+        }
+
+        var strictHostKeyChecking = string.IsNullOrWhiteSpace(raw.StrictHostKeyChecking)
+            ? SandboxSshHostKeyPolicies.AcceptNew
+            : raw.StrictHostKeyChecking.Trim().ToLowerInvariant();
+        if (strictHostKeyChecking is not (SandboxSshHostKeyPolicies.AcceptNew or SandboxSshHostKeyPolicies.Yes))
+        {
+            return LunaError.Validation($"Unsupported StrictHostKeyChecking \"{raw.StrictHostKeyChecking}\". Expected \"accept-new\" or \"yes\".");
+        }
+
+        return new SandboxGitConfig(
+            UserName: userName,
+            UserEmail: userEmail,
+            SshMode: sshMode,
+            StrictHostKeyChecking: strictHostKeyChecking);
+    }
+
+    private static bool ContainsAsciiControlChars(string value)
+    {
+        foreach (var ch in value)
+        {
+            if (ch < 0x20 || ch == 0x7F) return true;
+        }
+        return false;
     }
 
     private static LunaResult<SandboxWorktreesConfig> ValidateAndNormalizeWorktrees(

@@ -210,14 +210,23 @@ public sealed class SandboxBridgeClient(
     public static RawJsonPayload CreateUpgradeRequiredPayload(string workspaceId, BridgeCapability capability)
     {
         var wsId = Normalize(workspaceId);
-        const string msg = "Running sandbox container does not support the Filesystem & Worktree Bridge. Rebuild the sandbox container to upgrade.";
+        var requiredCapability = capability switch
+        {
+            BridgeCapability.Fs => "fs",
+            BridgeCapability.Worktrees => "worktrees",
+            BridgeCapability.GitOps => "git-ops",
+            _ => "unknown"
+        };
+        var msg = capability == BridgeCapability.GitOps
+            ? "Running sandbox container does not support Git operations & live credentials. Rebuild the sandbox container to upgrade."
+            : "Running sandbox container does not support the Filesystem & Worktree Bridge. Rebuild the sandbox container to upgrade.";
         var payload = new
         {
             code = "bridge_upgrade_required",
             error = msg,
             message = msg,
             workspaceId = wsId,
-            requiredCapability = capability == BridgeCapability.Fs ? "fs" : "worktrees"
+            requiredCapability
         };
         return new RawJsonPayload((int)HttpStatusCode.FailedDependency, JsonSerializer.Serialize(payload, CamelJson));
     }
@@ -240,6 +249,7 @@ public sealed class SandboxBridgeClient(
     {
         BridgeCapability.Fs => health.FsSupported,
         BridgeCapability.Worktrees => health.WorktreesSupported,
+        BridgeCapability.GitOps => health.GitOpsSupported,
         _ => false
     };
 

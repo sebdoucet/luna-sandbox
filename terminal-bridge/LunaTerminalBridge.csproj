@@ -14,4 +14,8 @@
     <StripSymbols>true</StripSymbols>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="LunaSandboxApi.Tests" />
+  </ItemGroup>
+
 </Project>

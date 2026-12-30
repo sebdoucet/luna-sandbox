@@ -253,3 +253,29 @@ public sealed class SandboxWorktreesMigration : ISqliteMigration
         await cmd.ExecuteNonQueryAsync(ct);
     }
 }
+
+public sealed class SandboxGitCredentialsMigration : ISqliteMigration
+{
+    public int Version => 4;
+    public string Name => "add_sandbox_ssh_keys";
+
+    public async Task ApplyAsync(SqliteConnection connection, SqliteTransaction transaction, CancellationToken ct = default)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS sandbox_ssh_keys (
+                workspace_id TEXT PRIMARY KEY COLLATE NOCASE,
+                ssh_mode TEXT NOT NULL DEFAULT 'container-key',
+                algorithm TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                public_key TEXT NOT NULL,
+                protected_private_key TEXT NOT NULL,
+                strict_host_key_checking TEXT NOT NULL DEFAULT 'accept-new',
+                created_at_utc TEXT NOT NULL,
+                updated_at_utc TEXT NOT NULL
+            );
+            """;
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+}

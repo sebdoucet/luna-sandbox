@@ -28,6 +28,12 @@ internal static partial class TerminalTextPatterns
     [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._/\-]{0,127}$", RegexOptions.CultureInvariant)]
     private static partial Regex GitBranchCharsRegex();
 
+    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9._\-]{0,63}$", RegexOptions.CultureInvariant)]
+    private static partial Regex GitRemoteNameRegex();
+
+    [GeneratedRegex(@"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$", RegexOptions.CultureInvariant)]
+    private static partial Regex SshHostRegex();
+
     [GeneratedRegex(@"^[^\s\x00-\x1f\x7f]+$", RegexOptions.CultureInvariant)]
     private static partial Regex RemoteUrlCharsRegex();
 
@@ -48,6 +54,7 @@ internal static partial class TerminalTextPatterns
     public static bool IsValidGitBranchName(string? candidate)
     {
         if (string.IsNullOrWhiteSpace(candidate)) return false;
+        if (ContainsControlChars(candidate)) return false;
         var s = candidate.Trim();
         if (s.StartsWith('-') || s.StartsWith('/') || s.EndsWith('/') || s.EndsWith('.')) return false;
         if (s.Contains("..", StringComparison.Ordinal)
@@ -58,6 +65,32 @@ internal static partial class TerminalTextPatterns
             return false;
         }
         return GitBranchCharsRegex().IsMatch(s);
+    }
+
+    public static bool IsValidGitRemoteName(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        if (ContainsControlChars(candidate)) return false;
+        var s = candidate.Trim();
+        return GitRemoteNameRegex().IsMatch(s);
+    }
+
+    public static bool IsValidSshHost(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        if (ContainsControlChars(candidate)) return false;
+        var s = candidate.Trim().ToLowerInvariant();
+        if (s.Length > 253 || s.Contains("..", StringComparison.Ordinal)) return false;
+        return SshHostRegex().IsMatch(s);
+    }
+
+    private static bool ContainsControlChars(string value)
+    {
+        foreach (var ch in value)
+        {
+            if (ch < 0x20 || ch == 0x7F) return true;
+        }
+        return false;
     }
 
     public static bool IsValidRemoteUrl(string? candidate)

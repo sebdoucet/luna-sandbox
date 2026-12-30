@@ -31,6 +31,13 @@ public sealed class ResolveStartConfigOperation(
             return;
         }
 
+        if (bag.RequestedConfig is not null
+            && bag.RequestedConfig.Git is null
+            && stored?.LastAppliedConfig?.Git is not null)
+        {
+            effectiveConfig = effectiveConfig with { Git = stored.LastAppliedConfig.Git };
+        }
+
         var validated = SandboxHelpers.ValidateAndNormalizeConfig(normalizedId, effectiveConfig);
         if (!validated.IsSuccess)
         {

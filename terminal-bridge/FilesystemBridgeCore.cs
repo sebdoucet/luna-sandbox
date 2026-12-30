@@ -454,11 +454,20 @@ internal sealed class FilesystemBridgeCore(
         string? worktree,
         string? workspace,
         string? relativePath,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? scope = null)
     {
         if (string.IsNullOrWhiteSpace(relativePath))
         {
             throw new BridgeException(400, "File path is required.");
+        }
+
+        var normalizedScope = string.IsNullOrWhiteSpace(scope)
+            ? "all"
+            : scope.Trim().ToLowerInvariant();
+        if (normalizedScope is not ("all" or "staged" or "unstaged"))
+        {
+            throw new BridgeException(400, $"Invalid diff scope \"{scope}\". Expected \"all\", \"staged\", or \"unstaged\".", "invalid_diff_scope");
         }
 
         var resolvedWt = BridgePathSecurity.ResolveWorktreeRoot(_workspaceDir, _worktreesDir, worktree);
@@ -481,7 +490,8 @@ internal sealed class FilesystemBridgeCore(
                 Deletions: 0,
                 RepoPath: null,
                 RepoName: null,
-                Branch: null);
+                Branch: null,
+                Scope: normalizedScope);
         }
 
         var repoPath = string.Equals(owningRepoDir, resolvedWt.CanonicalRoot, StringComparison.Ordinal)
@@ -492,59 +502,81 @@ internal sealed class FilesystemBridgeCore(
 
         var branch = await _git.GetCurrentBranchAsync(owningRepoDir, ct) ?? "HEAD";
         var statusRes = await _git.GetStatusPorcelainAsync(owningRepoDir, repoRelPath, ct);
-        var firstStatus = statusRes.ExitCode == 0
-            ? BridgeGitRunner.ParsePorcelainOutput(statusRes.Stdout).FirstOrDefault()
-            : default;
-        var statusCode = firstStatus.StatusCode ?? string.Empty;
+        var detailedEntries = statusRes.ExitCode == 0
+            ? BridgeGitRunner.ParsePorcelainV1Detailed(statusRes.Stdout)
+            : [];
+
+        var hasEntry = false;
+        GitPorcelainDetailedEntry entry = default;
+        if (detailedEntries.Count > 0)
+        {
+            var matchedIndex = detailedEntries.FindIndex(e =>
+                string.Equals(e.NormalizedPath, repoRelPath, StringComparison.Ordinal)
+                || string.Equals(e.OrigPath, repoRelPath, StringComparison.Ordinal));
+            entry = matchedIndex >= 0 ? detailedEntries[matchedIndex] : detailedEntries[0];
+            hasEntry = true;
+        }
 
         string diffText;
-        var hasHead = await _git.HasValidHeadAsync(owningRepoDir, ct);
-        if (hasHead)
-        {
-            var diffRes = await _git.RunAsync(owningRepoDir, ["diff", "HEAD", "--", repoRelPath], BridgeGitRunner.DefaultReadTimeoutSeconds, null, ct);
-            diffText = diffRes.ExitCode == 0 ? diffRes.Stdout : string.Empty;
-        }
-        else
+        string status;
+        bool hasChanges;
+
+        if (normalizedScope == "staged")
         {
             var cachedRes = await _git.RunAsync(owningRepoDir, ["diff", "--cached", "--", repoRelPath], BridgeGitRunner.DefaultReadTimeoutSeconds, null, ct);
             diffText = cachedRes.ExitCode == 0 ? cachedRes.Stdout : string.Empty;
-            if (string.IsNullOrWhiteSpace(diffText))
-            {
-                var wtRes = await _git.RunAsync(owningRepoDir, ["diff", "--", repoRelPath], BridgeGitRunner.DefaultReadTimeoutSeconds, null, ct);
-                diffText = wtRes.ExitCode == 0 ? wtRes.Stdout : string.Empty;
-            }
+            status = hasEntry && entry.IsStaged
+                ? entry.IndexStatus.ToString()
+                : (hasEntry && entry.IsConflicted ? entry.Code : "clean");
+            hasChanges = !string.IsNullOrWhiteSpace(diffText) || (hasEntry && (entry.IsStaged || entry.IsConflicted));
         }
-
-        if (string.IsNullOrWhiteSpace(diffText) && statusCode == "??" && File.Exists(fullPath))
+        else if (normalizedScope == "unstaged")
         {
-            var info = new FileInfo(fullPath);
-            if (info.Length <= DefaultMaxFileBytes)
+            var wtRes = await _git.RunAsync(owningRepoDir, ["diff", "--", repoRelPath], BridgeGitRunner.DefaultReadTimeoutSeconds, null, ct);
+            diffText = wtRes.ExitCode == 0 ? wtRes.Stdout : string.Empty;
+            if (string.IsNullOrWhiteSpace(diffText) && hasEntry && entry.IsUntracked && File.Exists(fullPath))
             {
-                var bytes = await File.ReadAllBytesAsync(fullPath, ct);
-                if (!BridgePathSecurity.IsLikelyBinary(bytes))
+                diffText = await SynthesizeNewFileDiffAsync(fullPath, repoRelPath, ct);
+            }
+
+            status = hasEntry && entry.IsUntracked
+                ? "??"
+                : (hasEntry && entry.IsUnstaged
+                    ? entry.WorkTreeStatus.ToString()
+                    : (hasEntry && entry.IsConflicted ? entry.Code : "clean"));
+            hasChanges = !string.IsNullOrWhiteSpace(diffText)
+                || (hasEntry && (entry.IsUnstaged || entry.IsUntracked || entry.IsConflicted));
+        }
+        else
+        {
+            var hasHead = await _git.HasValidHeadAsync(owningRepoDir, ct);
+            if (hasHead)
+            {
+                var diffRes = await _git.RunAsync(owningRepoDir, ["diff", "HEAD", "--", repoRelPath], BridgeGitRunner.DefaultReadTimeoutSeconds, null, ct);
+                diffText = diffRes.ExitCode == 0 ? diffRes.Stdout : string.Empty;
+            }
+            else
+            {
+                var cachedRes = await _git.RunAsync(owningRepoDir, ["diff", "--cached", "--", repoRelPath], BridgeGitRunner.DefaultReadTimeoutSeconds, null, ct);
+                diffText = cachedRes.ExitCode == 0 ? cachedRes.Stdout : string.Empty;
+                if (string.IsNullOrWhiteSpace(diffText))
                 {
-                    var text = Encoding.UTF8.GetString(bytes).Replace("\r\n", "\n");
-                    if (text.Length > 0 && text.EndsWith('\n'))
-                    {
-                        text = text[..^1];
-                    }
-                    var lines = text.Length == 0 ? [] : text.Split('\n');
-                    var sb = new StringBuilder();
-                    sb.AppendLine($"diff --git a/{repoRelPath} b/{repoRelPath}");
-                    sb.AppendLine("new file mode 100644");
-                    sb.AppendLine("--- /dev/null");
-                    sb.AppendLine($"+++ b/{repoRelPath}");
-                    if (lines.Length > 0)
-                    {
-                        sb.AppendLine($"@@ -0,0 +1,{lines.Length} @@");
-                        foreach (var line in lines)
-                        {
-                            sb.Append('+').AppendLine(line);
-                        }
-                    }
-                    diffText = sb.ToString();
+                    var wtRes = await _git.RunAsync(owningRepoDir, ["diff", "--", repoRelPath], BridgeGitRunner.DefaultReadTimeoutSeconds, null, ct);
+                    diffText = wtRes.ExitCode == 0 ? wtRes.Stdout : string.Empty;
                 }
             }
+
+            var statusCode = hasEntry
+                ? (string.IsNullOrEmpty(entry.Code.Trim()) ? "M" : entry.Code.Trim())
+                : string.Empty;
+
+            if (string.IsNullOrWhiteSpace(diffText) && statusCode == "??" && File.Exists(fullPath))
+            {
+                diffText = await SynthesizeNewFileDiffAsync(fullPath, repoRelPath, ct);
+            }
+
+            hasChanges = !string.IsNullOrWhiteSpace(diffText) || !string.IsNullOrEmpty(statusCode);
+            status = string.IsNullOrEmpty(statusCode) ? (hasChanges ? "M" : "clean") : statusCode;
         }
 
         var additions = 0;
@@ -558,19 +590,48 @@ internal sealed class FilesystemBridgeCore(
             }
         }
 
-        var hasChanges = !string.IsNullOrWhiteSpace(diffText) || !string.IsNullOrEmpty(statusCode);
         return new BridgeFileDiffDto(
             Workspace: workspaceEcho,
             Worktree: resolvedWt.WorktreeId,
             Path: normalizedRel,
             HasChanges: hasChanges,
-            Status: string.IsNullOrEmpty(statusCode) ? (hasChanges ? "M" : "clean") : statusCode,
+            Status: status,
             Diff: diffText,
             Additions: additions,
             Deletions: deletions,
             RepoPath: repoPath,
             RepoName: repoName,
-            Branch: branch);
+            Branch: branch,
+            Scope: normalizedScope);
+    }
+
+    private static async Task<string> SynthesizeNewFileDiffAsync(string fullPath, string repoRelPath, CancellationToken ct)
+    {
+        var info = new FileInfo(fullPath);
+        if (info.Length > DefaultMaxFileBytes) return string.Empty;
+        var bytes = await File.ReadAllBytesAsync(fullPath, ct);
+        if (BridgePathSecurity.IsLikelyBinary(bytes)) return string.Empty;
+
+        var text = Encoding.UTF8.GetString(bytes).Replace("\r\n", "\n");
+        if (text.Length > 0 && text.EndsWith('\n'))
+        {
+            text = text[..^1];
+        }
+        var lines = text.Length == 0 ? [] : text.Split('\n');
+        var sb = new StringBuilder();
+        sb.AppendLine($"diff --git a/{repoRelPath} b/{repoRelPath}");
+        sb.AppendLine("new file mode 100644");
+        sb.AppendLine("--- /dev/null");
+        sb.AppendLine($"+++ b/{repoRelPath}");
+        if (lines.Length > 0)
+        {
+            sb.AppendLine($"@@ -0,0 +1,{lines.Length} @@");
+            foreach (var line in lines)
+            {
+                sb.Append('+').AppendLine(line);
+            }
+        }
+        return sb.ToString();
     }
 
     public WatchSubscription SubscribeWatch(

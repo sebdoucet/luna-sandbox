@@ -6,7 +6,8 @@ namespace LunaSandboxApi.Services;
 public enum BridgeCapability
 {
     Fs,
-    Worktrees
+    Worktrees,
+    GitOps
 }
 
 public sealed record BridgeCapabilityCheckResult(

@@ -32,6 +32,8 @@ internal sealed class WorktreeBridgeCore(
     private readonly FilesystemBridgeCore _fsCore = fsCore;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _worktreeLocks = new(StringComparer.Ordinal);
 
+    internal SemaphoreSlim GetWorktreeLock(string worktreeId) => GetLock(worktreeId);
+
     private SemaphoreSlim GetLock(string worktreeId) =>
         _worktreeLocks.GetOrAdd(worktreeId, static _ => new SemaphoreSlim(1, 1));
 

@@ -18,6 +18,7 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
 
     private readonly string _workspaceDir;
     private readonly string _worktreesDir;
+    private readonly string _homeDir;
     private readonly byte[] _adminTokenBytes;
     private readonly int _idleTimeoutMs;
     private readonly IReadOnlyList<string> _enabledSignalTypes;
@@ -26,6 +27,7 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
     private readonly WorktreeWatcherHub _watcherHub;
     private readonly FilesystemBridgeCore _fsCore;
     private readonly WorktreeBridgeCore _worktreeCore;
+    private readonly GitBridgeCore _gitCore;
 
     private readonly ConcurrentDictionary<string, LiveSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SessionGroupDto> _groups = new(StringComparer.Ordinal);
@@ -38,6 +40,7 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
     public bool AdminAuthEnabled => _adminTokenBytes.Length > 0;
     public string WorkspaceDir => _workspaceDir;
     public string WorktreesDir => _worktreesDir;
+    public string HomeDir => _homeDir;
     public int ActiveWatchersCount => _watcherHub.ActiveWatcherCount;
     public int ActiveWatchGroupsCount => _watcherHub.ActiveGroupCount;
     public bool PtySpawnAvailable => SessionProcessFactory.IsNativePtySupported;
@@ -45,6 +48,7 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
     public long CurrentSignalSeq => Interlocked.Read(ref _signalSeq);
     internal FilesystemBridgeCore Filesystem => _fsCore;
     internal WorktreeBridgeCore Worktrees => _worktreeCore;
+    internal GitBridgeCore Git => _gitCore;
     internal WorktreeWatcherHub WatcherHub => _watcherHub;
 
     public TerminalBridgeCore(BridgeServerOptions opts)
@@ -52,16 +56,56 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
         _boundPort = opts.Port;
         _workspaceDir = string.IsNullOrWhiteSpace(opts.WorkspaceDir) ? "/workspace" : opts.WorkspaceDir;
         _worktreesDir = string.IsNullOrWhiteSpace(opts.WorktreesDir) ? "/luna-worktrees" : opts.WorktreesDir;
+        var isHomeOverridden = !string.IsNullOrWhiteSpace(opts.HomeDir)
+            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LUNA_HOME_DIR"));
+        _homeDir = ResolveHomeDir(opts.HomeDir);
         var token = (opts.AdminToken ?? string.Empty).Trim();
         _adminTokenBytes = token.Length > 0 ? Encoding.UTF8.GetBytes(token) : [];
         _idleTimeoutMs = Math.Max(250, opts.IdleTimeoutMs);
         _enabledSignalTypes = SignalCatalog.ResolveAllowedTypes(opts.AllowedSignalsEnv);
         _enabledSignalSet = new HashSet<string>(_enabledSignalTypes, StringComparer.OrdinalIgnoreCase);
 
-        _gitRunner = new BridgeGitRunner(opts.GitExecutable ?? "git");
+        _gitRunner = new BridgeGitRunner(opts.GitExecutable ?? "git", isHomeOverridden ? _homeDir : null);
         _watcherHub = new WorktreeWatcherHub();
         _fsCore = new FilesystemBridgeCore(_workspaceDir, _worktreesDir, _gitRunner, _watcherHub);
         _worktreeCore = new WorktreeBridgeCore(_workspaceDir, _worktreesDir, _gitRunner, _fsCore);
+        _gitCore = new GitBridgeCore(
+            _workspaceDir,
+            _worktreesDir,
+            _homeDir,
+            isHomeOverridden,
+            opts.SshExecutable ?? "ssh",
+            _gitRunner,
+            _fsCore,
+            _worktreeCore);
+    }
+
+    private static string ResolveHomeDir(string? explicitHomeDir)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitHomeDir))
+        {
+            return Path.GetFullPath(explicitHomeDir.Trim());
+        }
+
+        var lunaHome = Environment.GetEnvironmentVariable("LUNA_HOME_DIR");
+        if (!string.IsNullOrWhiteSpace(lunaHome))
+        {
+            return Path.GetFullPath(lunaHome.Trim());
+        }
+
+        var envHome = Environment.GetEnvironmentVariable("HOME");
+        if (!string.IsNullOrWhiteSpace(envHome))
+        {
+            return envHome.Trim();
+        }
+
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(profile))
+        {
+            return profile;
+        }
+
+        return "/home/sandbox";
     }
 
     public void SetBoundPort(int port)
@@ -104,7 +148,8 @@ public sealed class TerminalBridgeCore : IAsyncDisposable
         FsSupported: true,
         WorktreesSupported: true,
         WorktreesDir: _worktreesDir,
-        BridgeVersion: "2.0.0");
+        BridgeVersion: "2.1.0",
+        GitOpsSupported: true);
 
     public IReadOnlyList<SessionGroupDto> ListSessionGroups() =>
         _groups.Values.OrderBy(g => g.CreatedAt, StringComparer.Ordinal).ToList();

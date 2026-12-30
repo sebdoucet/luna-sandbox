@@ -380,7 +380,7 @@ public sealed class SandboxWorktreeServiceTests
             Assert.True(newStatus.Value!.FsSupported);
             Assert.True(newStatus.Value.WorktreesSupported);
             Assert.False(newStatus.Value.BridgeUpgradeRequired);
-            Assert.Equal("2.0.0", newStatus.Value.BridgeVersion);
+            Assert.Equal("2.1.0", newStatus.Value.BridgeVersion);
             Assert.Equal(wtDir, newStatus.Value.WorktreesDir);
 
             // 2. Capability probe on legacy bridge -> fsSupported=false, worktreesSupported=false, bridgeUpgradeRequired=true

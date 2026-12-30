@@ -21,6 +21,13 @@ public sealed record SandboxWorktreesConfigDto(
     string? BootstrapCommand = null
 );
 
+public sealed record SandboxGitConfigDto(
+    string? UserName = null,
+    string? UserEmail = null,
+    string SshMode = "container-key",
+    string StrictHostKeyChecking = "accept-new"
+);
+
 public sealed record SandboxRuntimeConfigDto(
     string WorkspaceId,
     string WorkspaceName,
@@ -33,7 +40,8 @@ public sealed record SandboxRuntimeConfigDto(
     int TerminalPort,
     Dictionary<string, string>? ExtraEnv = null,
     SandboxWorktreesConfigDto? Worktrees = null,
-    IReadOnlyList<string>? RootFolders = null
+    IReadOnlyList<string>? RootFolders = null,
+    SandboxGitConfigDto? Git = null
 );
 
 public sealed record SandboxRuntimeStatusDto(
@@ -53,7 +61,8 @@ public sealed record SandboxRuntimeStatusDto(
     bool WorktreesSupported = false,
     string? BridgeVersion = null,
     bool BridgeUpgradeRequired = false,
-    string? WorktreesDir = null
+    string? WorktreesDir = null,
+    bool GitOpsSupported = false
 );
 
 public sealed record AiFacetDescriptorDto(
@@ -226,4 +235,77 @@ public sealed record SandboxWorktreeDto(
     int ChangedFilesCount,
     string CreatedAt,
     IReadOnlyList<SandboxWorktreeRepoStateDto> Repos
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Git Credentials & Worktree Git Operations DTOs (GIT-003)
+// ─────────────────────────────────────────────────────────────────────────────
+
+public sealed record SandboxGitCredentialsDto(
+    string WorkspaceId,
+    bool Configured,
+    string SshMode,
+    string StrictHostKeyChecking,
+    string? UserName = null,
+    string? UserEmail = null,
+    string? Algorithm = null,
+    string? Fingerprint = null,
+    string? PublicKey = null,
+    string? UpdatedAtUtc = null,
+    bool SyncedToRunningContainer = false,
+    string? SyncWarning = null
+);
+
+public sealed record UpdateSandboxGitIdentityRequestDto(
+    string? UserName = null,
+    string? UserEmail = null,
+    string? SshMode = null,
+    string? StrictHostKeyChecking = null
+);
+
+public sealed record GenerateSandboxSshKeyRequestDto(
+    string? StrictHostKeyChecking = null,
+    string? Comment = null
+);
+
+public sealed record ImportSandboxSshKeyRequestDto(
+    string PrivateKeyPem,
+    string? StrictHostKeyChecking = null
+);
+
+public sealed record TestSandboxSshRequestDto(
+    string Host = "github.com",
+    int Port = 22
+);
+
+public sealed record SandboxGitStageRequestDto(
+    string RepoPath,
+    IReadOnlyList<string>? Paths = null,
+    bool All = false
+);
+
+public sealed record SandboxGitCommitRequestDto(
+    string RepoPath,
+    string Message,
+    bool Amend = false
+);
+
+public sealed record SandboxGitFetchRequestDto(
+    string RepoPath,
+    string Remote = "origin",
+    bool Prune = true
+);
+
+public sealed record SandboxGitRebaseRequestDto(
+    string RepoPath,
+    string TargetRef,
+    bool FetchFirst = false
+);
+
+public sealed record SandboxGitPushRequestDto(
+    string RepoPath,
+    string Remote = "origin",
+    string? Branch = null,
+    bool SetUpstream = true,
+    bool ForceWithLease = false
 );

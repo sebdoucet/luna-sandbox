@@ -505,7 +505,8 @@ public sealed class WorktreeBridgeIntegrationTests
             Assert.True(health.Json!["fsSupported"]!.GetValue<bool>());
             Assert.True(health.Json["worktreesSupported"]!.GetValue<bool>());
             Assert.Equal(wtDir, health.Json["worktreesDir"]!.GetValue<string>());
-            Assert.Equal("2.0.0", health.Json["bridgeVersion"]!.GetValue<string>());
+            Assert.Equal("2.1.0", health.Json["bridgeVersion"]!.GetValue<string>());
+            Assert.True(health.Json["gitOpsSupported"]!.GetValue<bool>());
 
             // 2. Creating a session with an unknown worktreeId fails fast with 404 (never falls back to /workspace)
             var badWt = await SendJsonAsync(client, HttpMethod.Post, "/sessions", new

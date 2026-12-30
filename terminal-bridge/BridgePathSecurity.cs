@@ -302,6 +302,45 @@ internal static class BridgePathSecurity
         return Directory.Exists(gitPath) || File.Exists(gitPath);
     }
 
+    public static string? TryResolveGitDir(string repoDir)
+    {
+        if (string.IsNullOrWhiteSpace(repoDir) || !Directory.Exists(repoDir)) return null;
+
+        try
+        {
+            var gitDotPath = Path.Combine(repoDir, ".git");
+            if (Directory.Exists(gitDotPath))
+            {
+                return gitDotPath;
+            }
+
+            if (File.Exists(gitDotPath))
+            {
+                var line = File.ReadLines(gitDotPath, Encoding.UTF8).FirstOrDefault()?.Trim();
+                if (string.IsNullOrEmpty(line) || !line.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                var rawDir = line["gitdir:".Length..].Trim();
+                if (string.IsNullOrEmpty(rawDir))
+                {
+                    return null;
+                }
+
+                return Path.IsPathRooted(rawDir)
+                    ? rawDir
+                    : Path.GetFullPath(Path.Combine(repoDir, rawDir));
+            }
+        }
+        catch
+        {
+            // Ignore unreadable .git file
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// Fast, zero-process-spawn Git metadata reader (works for regular repos and git worktrees,
     /// and remains functional even when the optional git binary is not installed).
@@ -312,27 +351,10 @@ internal static class BridgePathSecurity
 
         try
         {
-            var gitDotPath = Path.Combine(repoDir, ".git");
-            string gitDir;
-            if (Directory.Exists(gitDotPath))
+            var gitDir = TryResolveGitDir(repoDir);
+            if (string.IsNullOrEmpty(gitDir))
             {
-                gitDir = gitDotPath;
-            }
-            else if (File.Exists(gitDotPath))
-            {
-                var line = File.ReadLines(gitDotPath, Encoding.UTF8).FirstOrDefault()?.Trim();
-                if (string.IsNullOrEmpty(line) || !line.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
-                {
-                    return new BridgeTreeRepoInfoDto(repoPath, null, true, false);
-                }
-                var rawDir = line["gitdir:".Length..].Trim();
-                gitDir = Path.IsPathRooted(rawDir)
-                    ? rawDir
-                    : Path.GetFullPath(Path.Combine(repoDir, rawDir));
-            }
-            else
-            {
-                return null;
+                return new BridgeTreeRepoInfoDto(repoPath, null, true, false);
             }
 
             string? branch = null;

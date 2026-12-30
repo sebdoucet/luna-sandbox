@@ -2,9 +2,9 @@
   "id": "sandbox",
   "name": "Sandbox & Terminals",
   "version": "0.1.0",
-  "description": "Docker-backed isolated development sandboxes, PTY terminal sessions, and worktree-scoped Filesystem & Multi-Repo Worktree Bridge.",
+  "description": "Docker-backed isolated development sandboxes, PTY terminal sessions, encrypted per-sandbox SSH credentials, and worktree-scoped Filesystem, Multi-Repo Worktree & Git Operations Bridge.",
   "autoStart": true,
-  "capabilities": ["http", "sse", "bus-client", "bus-logs", "fs-bridge", "worktrees"],
+  "capabilities": ["http", "sse", "bus-client", "bus-logs", "fs-bridge", "worktrees", "git-ops"],
 
   "routing": {
     "prefixes": ["/api/sandboxes"],
@@ -52,13 +52,14 @@
       { "name": "luna-worktrees", "mountPath": "/luna-worktrees", "pvcSize": "20Gi" }
     ],
     "env": {
-      "Sandbox__DatabasePath": "/app/data/sandbox.db"
+      "Sandbox__DatabasePath": "/app/data/sandbox.db",
+      "Sandbox__DataProtectionKeysPath": "/app/data/dataprotection-keys"
     }
   },
 
   "bus": {
     "exchanges": ["shell.events", "sandbox.signals", "observability.logs", "observability.control"],
-    "publishes": ["logs.sandbox.*", "sandbox.session.*", "sandbox.signal.*", "sandbox.worktree.*"],
+    "publishes": ["logs.sandbox.*", "sandbox.session.*", "sandbox.signal.*", "sandbox.worktree.*", "sandbox.git.*"],
     "subscribes": ["logs.sandbox.set-level"]
   },
 
@@ -70,6 +71,14 @@
       "scope": "local",
       "default": "{dataDir}/sandbox.db",
       "description": "Path to sandbox.db."
+    },
+    {
+      "key": "Sandbox__DataProtectionKeysPath",
+      "label": "Data Protection Key Ring Path",
+      "type": "string",
+      "scope": "both",
+      "default": "{dataDir}/dataprotection-keys",
+      "description": "Directory storing ASP.NET Core Data Protection keys used to encrypt per-sandbox SSH private keys at rest."
     },
     {
       "key": "Sandbox__DockerContextRoot",

@@ -91,9 +91,10 @@ public static class SandboxFilesystemEndpoints
             string workspaceId,
             string? worktree,
             string? path,
+            string? scope,
             SandboxFilesystemService fs,
             CancellationToken ct) =>
-            (await fs.GetDiffAsync(workspaceId, worktree, path, ct))
+            (await fs.GetDiffAsync(workspaceId, worktree, path, scope, ct))
                 .ToRawJsonResult());
 
         fsGroup.MapGet("/watch", (

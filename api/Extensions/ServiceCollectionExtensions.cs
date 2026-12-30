@@ -7,6 +7,7 @@ using LunaSandboxApi.Repositories;
 using LunaSandboxApi.Services;
 using LunaSandboxApi.Signals;
 using LunaSandboxApi.Signals.Strategies;
+using Microsoft.AspNetCore.DataProtection;
 
 namespace LunaSandboxApi.Extensions;
 
@@ -24,19 +25,46 @@ public static class ServiceCollectionExtensions
             client.Timeout = Timeout.InfiniteTimeSpan;
         });
 
+        var dbPath = configuration[$"{SandboxHostOptions.SectionName}:DatabasePath"] ?? "data/sandbox.db";
+        var dbDir = Path.GetDirectoryName(Path.GetFullPath(dbPath)) ?? Directory.GetCurrentDirectory();
+        var configuredDpPath = configuration[$"{SandboxHostOptions.SectionName}:DataProtectionKeysPath"];
+        var dpKeysDir = !string.IsNullOrWhiteSpace(configuredDpPath)
+            ? Path.GetFullPath(configuredDpPath)
+            : Path.Combine(dbDir, "dataprotection-keys");
+        Directory.CreateDirectory(dpKeysDir);
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                File.SetUnixFileMode(dpKeysDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch
+            {
+                // Best effort
+            }
+        }
+
+        services.AddDataProtection()
+            .SetApplicationName("LunaSandboxApi")
+            .PersistKeysToFileSystem(new DirectoryInfo(dpKeysDir));
+
         services.AddLunaSqlite(options =>
             {
-                options.DatabasePath = configuration[$"{SandboxHostOptions.SectionName}:DatabasePath"] ?? "data/sandbox.db";
+                options.DatabasePath = dbPath;
             })
             .AddMigration<SandboxSchemaMigration>()
             .AddMigration<PersistentSandboxStateMigration>()
-            .AddMigration<SandboxWorktreesMigration>();
+            .AddMigration<SandboxWorktreesMigration>()
+            .AddMigration<SandboxGitCredentialsMigration>();
 
         services.AddSingleton<ISandboxRevisionRepository, SqliteSandboxRevisionRepository>();
         services.AddSingleton<ISandboxSessionGroupRepository, SqliteSandboxSessionGroupRepository>();
         services.AddSingleton<ISandboxSessionRepository, SqliteSandboxSessionRepository>();
         services.AddSingleton<ISandboxSignalPolicyRepository, SqliteSandboxSignalPolicyRepository>();
         services.AddSingleton<ISandboxWorktreeRepository, SqliteSandboxWorktreeRepository>();
+        services.AddSingleton<ISandboxSshKeyRepository, SqliteSandboxSshKeyRepository>();
+        services.AddSingleton<ISandboxSshKeyCryptoService, DataProtectionSandboxSshKeyCryptoService>();
+        services.AddSingleton<ISshKeygenRunner, SshKeygenRunner>();
         services.AddSingleton<IDockerClientRepository, DockerClientRepository>();
         services.AddSingleton<ITerminalBridgeRepository, TerminalBridgeRepository>();
         services.AddSingleton<ISandboxRuntimeStateStore, SqliteSandboxRuntimeStateStore>();
@@ -64,6 +92,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<TerminalBridgeService>();
         services.AddScoped<SandboxFilesystemService>();
         services.AddScoped<SandboxWorktreeService>();
+        services.AddScoped<SandboxGitCredentialsService>();
+        services.AddScoped<SandboxGitService>();
 
         services.AddLunaCors();
 

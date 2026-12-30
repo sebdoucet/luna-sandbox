@@ -599,10 +599,11 @@ public sealed class TerminalBridgeHost : IAsyncDisposable
             var worktree = ctx.Request.Query["worktree"].FirstOrDefault();
             var workspace = ctx.Request.Query["workspace"].FirstOrDefault();
             var path = ctx.Request.Query["path"].FirstOrDefault();
+            var scope = ctx.Request.Query["scope"].FirstOrDefault();
 
             try
             {
-                var diff = await core.Filesystem.GetFileDiffAsync(worktree, workspace, path, ctx.RequestAborted);
+                var diff = await core.Filesystem.GetFileDiffAsync(worktree, workspace, path, ctx.RequestAborted, scope);
                 await WriteJsonAsync(ctx, 200, diff, BridgeJsonContext.Default.BridgeFileDiffDto);
             }
             catch (BridgeException ex)
@@ -836,6 +837,241 @@ public sealed class TerminalBridgeHost : IAsyncDisposable
             }
         });
 
+        // ─────────────────────────────────────────────────────────────────────
+        // Host-only: Git Operations (/worktrees/{worktreeId}/git/*)
+        // ─────────────────────────────────────────────────────────────────────
+
+        app.MapGet("/worktrees/{worktreeId}/git/summary", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var rootFolders = ParseCsvQuery(ctx.Request.Query["rootFolders"].FirstOrDefault());
+
+            try
+            {
+                var summary = await core.Git.GetWorktreeGitSummaryAsync(worktreeId, rootFolders, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, summary, BridgeJsonContext.Default.BridgeWorktreeGitSummaryDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/worktrees/{worktreeId}/git/stage", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BridgeGitStageRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var res = await core.Git.StageAsync(worktreeId, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, res, BridgeJsonContext.Default.BridgeGitStageResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/worktrees/{worktreeId}/git/unstage", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BridgeGitStageRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var res = await core.Git.UnstageAsync(worktreeId, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, res, BridgeJsonContext.Default.BridgeGitStageResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/worktrees/{worktreeId}/git/commit", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BridgeGitCommitRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var res = await core.Git.CommitAsync(worktreeId, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, res, BridgeJsonContext.Default.BridgeGitCommitResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/worktrees/{worktreeId}/git/fetch", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BridgeGitFetchRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var (statusCode, res) = await core.Git.FetchAsync(worktreeId, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, statusCode, res, BridgeJsonContext.Default.BridgeGitFetchResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/worktrees/{worktreeId}/git/rebase", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BridgeGitRebaseRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var (statusCode, res) = await core.Git.RebaseAsync(worktreeId, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, statusCode, res, BridgeJsonContext.Default.BridgeGitRebaseResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/worktrees/{worktreeId}/git/push", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var worktreeId = ctx.Request.RouteValues["worktreeId"]?.ToString() ?? string.Empty;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BridgeGitPushRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var (statusCode, res) = await core.Git.PushAsync(worktreeId, req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, statusCode, res, BridgeJsonContext.Default.BridgeGitPushResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        // ─────────────────────────────────────────────────────────────────────
+        // Host-only: Live Git Identity & SSH Credentials (/git/*)
+        // ─────────────────────────────────────────────────────────────────────
+
+        app.MapPut("/git/identity", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BridgeGitIdentityRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var res = await core.Git.SetGitIdentityAsync(req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, res, BridgeJsonContext.Default.BridgeGitIdentityResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPut("/git/ssh-key", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BridgeSshKeyInstallRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var res = await core.Git.InstallSshKeyAsync(req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, res, BridgeJsonContext.Default.BridgeSshKeyStatusResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapDelete("/git/ssh-key", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+
+            try
+            {
+                var res = await core.Git.DeleteSshKeyAsync(ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, res, BridgeJsonContext.Default.OkResponse);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
+        app.MapPost("/git/ssh-test", async ctx =>
+        {
+            if (!await RequireHostAuthAsync(ctx, core)) return;
+            var (ok, req, errStatus, errMsg) = await ReadJsonBodyAsync(ctx, BridgeJsonContext.Default.BridgeSshTestRequest);
+            if (!ok || req is null)
+            {
+                await WriteErrorAsync(ctx, errStatus, errMsg ?? "Invalid JSON body");
+                return;
+            }
+
+            try
+            {
+                var res = await core.Git.TestSshConnectionAsync(req, ctx.RequestAborted);
+                await WriteJsonAsync(ctx, 200, res, BridgeJsonContext.Default.BridgeSshTestResponseDto);
+            }
+            catch (BridgeException ex)
+            {
+                await WriteErrorAsync(ctx, ex.StatusCode, ex.Message, ex.Code);
+            }
+        });
+
         app.MapFallback(async ctx =>
         {
             if (!await RequireHostAuthAsync(ctx, core)) return;
@@ -922,6 +1158,10 @@ public sealed class TerminalBridgeHost : IAsyncDisposable
         try
         {
             var value = JsonSerializer.Deserialize(raw, typeInfo);
+            if (value is null)
+            {
+                return (false, null, 400, "Invalid JSON body: expected a JSON object.");
+            }
             return (true, value, 200, null);
         }
         catch (Exception ex)

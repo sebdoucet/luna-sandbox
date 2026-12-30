@@ -29,6 +29,18 @@ public static class SandboxMappingExtensions
         HostWorktreesPath: dto.HostWorktreesPath,
         BootstrapCommand: dto.BootstrapCommand);
 
+    public static SandboxGitConfigDto ToDto(this SandboxGitConfig model) => new(
+        UserName: model.UserName,
+        UserEmail: model.UserEmail,
+        SshMode: model.SshMode,
+        StrictHostKeyChecking: model.StrictHostKeyChecking);
+
+    public static SandboxGitConfig FromDto(this SandboxGitConfigDto dto) => new(
+        UserName: dto.UserName,
+        UserEmail: dto.UserEmail,
+        SshMode: dto.SshMode,
+        StrictHostKeyChecking: dto.StrictHostKeyChecking);
+
     public static SandboxRuntimeConfigDto ToDto(this SandboxRuntimeConfig model) => new(
         WorkspaceId: model.WorkspaceId,
         WorkspaceName: model.WorkspaceName,
@@ -41,7 +53,8 @@ public static class SandboxMappingExtensions
         TerminalPort: model.TerminalPort,
         ExtraEnv: model.ExtraEnv,
         Worktrees: model.Worktrees?.ToDto(),
-        RootFolders: model.RootFolders);
+        RootFolders: model.RootFolders,
+        Git: model.Git?.ToDto());
 
     public static SandboxRuntimeConfig FromDto(this SandboxRuntimeConfigDto dto) => new(
         WorkspaceId: dto.WorkspaceId,
@@ -55,7 +68,8 @@ public static class SandboxMappingExtensions
         TerminalPort: dto.TerminalPort,
         ExtraEnv: dto.ExtraEnv,
         Worktrees: dto.Worktrees?.FromDto(),
-        RootFolders: dto.RootFolders);
+        RootFolders: dto.RootFolders,
+        Git: dto.Git?.FromDto());
 
     public static SandboxRuntimeStatusDto ToDto(this SandboxRuntimeStatus model) => new(
         WorkspaceId: model.WorkspaceId,
@@ -74,7 +88,8 @@ public static class SandboxMappingExtensions
         WorktreesSupported: model.WorktreesSupported,
         BridgeVersion: model.BridgeVersion,
         BridgeUpgradeRequired: model.BridgeUpgradeRequired,
-        WorktreesDir: model.WorktreesDir);
+        WorktreesDir: model.WorktreesDir,
+        GitOpsSupported: model.GitOpsSupported);
 
     public static AiFacetDescriptorDto ToDto(this AiFacetDescriptor model) => new(
         Id: model.Id,

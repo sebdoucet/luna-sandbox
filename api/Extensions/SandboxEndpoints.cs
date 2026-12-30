@@ -104,6 +104,7 @@ public static class SandboxEndpoints
         wsGroup.MapSandboxSessionEndpoints();
         wsGroup.MapSandboxFilesystemEndpoints();
         wsGroup.MapSandboxWorktreeEndpoints();
+        wsGroup.MapSandboxGitEndpoints();
 
         return app;
     }

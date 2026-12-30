@@ -144,13 +144,15 @@ public sealed class SandboxFilesystemService(
         string workspaceId,
         string? worktree,
         string? path,
+        string? scope = null,
         CancellationToken ct = default) =>
         ExecuteFsRequestAsync(workspaceId, (wsId, _) =>
         {
             var qs = BuildQuery(
                 ("worktree", NormalizeWorktree(worktree)),
                 ("workspace", wsId),
-                ("path", path));
+                ("path", path),
+                ("scope", scope));
             return (HttpMethod.Get, $"/fs/diff{qs}", null);
         }, ct);
 

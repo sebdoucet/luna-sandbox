@@ -63,7 +63,8 @@ public sealed record BridgeHealthDto(
     bool FsSupported = true,
     bool WorktreesSupported = true,
     string? WorktreesDir = null,
-    string BridgeVersion = "2.0.0"
+    string BridgeVersion = "2.1.0",
+    bool GitOpsSupported = true
 );
 
 public sealed record CreateSessionGroupRequest(
@@ -209,7 +210,9 @@ public sealed record BridgeServerOptions(
     string? AllowedSignalsEnv = null,
     int IdleTimeoutMs = 2500,
     string WorktreesDir = "/luna-worktrees",
-    string? GitExecutable = null
+    string? GitExecutable = null,
+    string? HomeDir = null,
+    string? SshExecutable = null
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -321,7 +324,8 @@ public sealed record BridgeFileDiffDto(
     int Deletions,
     string? RepoPath = null,
     string? RepoName = null,
-    string? Branch = null
+    string? Branch = null,
+    string Scope = "all"
 );
 
 public sealed record WatchReadySseEvent(
@@ -518,6 +522,184 @@ public sealed record BindBridgeRepoRemoteRequest(
     bool Force = false
 );
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Git Operations & Live Credentials Bridge DTOs (/worktrees/{wt}/git/*, /git/*)
+// ─────────────────────────────────────────────────────────────────────────────
+
+public sealed record BridgeGitFileEntryDto(
+    string Path,
+    string RepoRelPath,
+    string IndexStatus,
+    string WorkTreeStatus,
+    string Code,
+    bool IsStaged,
+    bool IsUnstaged,
+    bool IsUntracked,
+    bool IsConflicted,
+    string? OrigRepoRelPath = null
+);
+
+public sealed record BridgeRepoGitSummaryDto(
+    string RepoPath,
+    string Name,
+    string Branch,
+    string? BaseBranch,
+    bool IsDetached,
+    bool HasCommits,
+    bool HasRemote,
+    string? OriginUrl,
+    string? UpstreamBranch,
+    int AheadOrigin,
+    int BehindOrigin,
+    int AheadBase,
+    int BehindBase,
+    bool RebaseInProgress,
+    bool MergeInProgress,
+    bool HasGitIdentity,
+    string? GitUserName,
+    string? GitUserEmail,
+    IReadOnlyList<BridgeGitFileEntryDto> StagedFiles,
+    IReadOnlyList<BridgeGitFileEntryDto> UnstagedFiles,
+    IReadOnlyList<BridgeGitFileEntryDto> UntrackedFiles,
+    IReadOnlyList<BridgeGitFileEntryDto> ConflictedFiles,
+    string? Error = null
+);
+
+public sealed record BridgeWorktreeGitSummaryDto(
+    string WorktreeId,
+    string WorktreePath,
+    int TotalStagedFiles,
+    int TotalUnstagedFiles,
+    int TotalUntrackedFiles,
+    int TotalConflictedFiles,
+    IReadOnlyList<BridgeRepoGitSummaryDto> Repos
+);
+
+public sealed record BridgeGitStageRequest(
+    string RepoPath,
+    IReadOnlyList<string>? Paths = null,
+    bool All = false
+);
+
+public sealed record BridgeGitStageResponseDto(
+    bool Ok,
+    string RepoPath,
+    BridgeRepoGitSummaryDto Repo
+);
+
+public sealed record BridgeGitCommitRequest(
+    string RepoPath,
+    string Message,
+    bool Amend = false
+);
+
+public sealed record BridgeGitCommitResponseDto(
+    bool Ok,
+    string RepoPath,
+    string Branch,
+    string CommitSha,
+    string ShortSha,
+    string Subject,
+    int FilesChanged
+);
+
+public sealed record BridgeGitFetchRequest(
+    string RepoPath,
+    string Remote = "origin",
+    bool Prune = true
+);
+
+public sealed record BridgeGitFetchResponseDto(
+    bool Ok,
+    string RepoPath,
+    string Remote,
+    string? UpstreamBranch,
+    int AheadOrigin,
+    int BehindOrigin,
+    string Output,
+    string? Code = null,
+    string? Message = null
+);
+
+public sealed record BridgeGitRebaseRequest(
+    string RepoPath,
+    string TargetRef,
+    bool FetchFirst = false
+);
+
+public sealed record BridgeGitRebaseResponseDto(
+    bool Ok,
+    string RepoPath,
+    string Branch,
+    string TargetRef,
+    string? PreviousHeadSha,
+    string? NewHeadSha,
+    bool Aborted,
+    string? Code,
+    string Message,
+    IReadOnlyList<string> ConflictFiles,
+    string? Output = null
+);
+
+public sealed record BridgeGitPushRequest(
+    string RepoPath,
+    string Remote = "origin",
+    string? Branch = null,
+    bool SetUpstream = true,
+    bool ForceWithLease = false
+);
+
+public sealed record BridgeGitPushResponseDto(
+    bool Ok,
+    string RepoPath,
+    string Remote,
+    string Branch,
+    bool SetUpstreamApplied,
+    bool ForceWithLeaseApplied,
+    string? Code,
+    string Message,
+    string? Output = null
+);
+
+public sealed record BridgeGitIdentityRequest(
+    string? UserName,
+    string? UserEmail
+);
+
+public sealed record BridgeGitIdentityResponseDto(
+    bool Ok,
+    string? UserName,
+    string? UserEmail
+);
+
+public sealed record BridgeSshKeyInstallRequest(
+    string PrivateKeyPem,
+    string? PublicKey = null,
+    string StrictHostKeyChecking = "accept-new"
+);
+
+public sealed record BridgeSshKeyStatusResponseDto(
+    bool Ok,
+    bool Installed,
+    string KeyPath,
+    string ConfigPath,
+    string StrictHostKeyChecking
+);
+
+public sealed record BridgeSshTestRequest(
+    string Host = "github.com",
+    int Port = 22
+);
+
+public sealed record BridgeSshTestResponseDto(
+    bool Ok,
+    int ExitCode,
+    string Host,
+    int Port,
+    string Message,
+    string Output
+);
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -587,6 +769,25 @@ public sealed record BindBridgeRepoRemoteRequest(
 [JsonSerializable(typeof(InitBridgeRepoOutcomeDto))]
 [JsonSerializable(typeof(InitBridgeReposResponseDto))]
 [JsonSerializable(typeof(BindBridgeRepoRemoteRequest))]
+[JsonSerializable(typeof(BridgeGitFileEntryDto))]
+[JsonSerializable(typeof(BridgeRepoGitSummaryDto))]
+[JsonSerializable(typeof(BridgeWorktreeGitSummaryDto))]
+[JsonSerializable(typeof(BridgeGitStageRequest))]
+[JsonSerializable(typeof(BridgeGitStageResponseDto))]
+[JsonSerializable(typeof(BridgeGitCommitRequest))]
+[JsonSerializable(typeof(BridgeGitCommitResponseDto))]
+[JsonSerializable(typeof(BridgeGitFetchRequest))]
+[JsonSerializable(typeof(BridgeGitFetchResponseDto))]
+[JsonSerializable(typeof(BridgeGitRebaseRequest))]
+[JsonSerializable(typeof(BridgeGitRebaseResponseDto))]
+[JsonSerializable(typeof(BridgeGitPushRequest))]
+[JsonSerializable(typeof(BridgeGitPushResponseDto))]
+[JsonSerializable(typeof(BridgeGitIdentityRequest))]
+[JsonSerializable(typeof(BridgeGitIdentityResponseDto))]
+[JsonSerializable(typeof(BridgeSshKeyInstallRequest))]
+[JsonSerializable(typeof(BridgeSshKeyStatusResponseDto))]
+[JsonSerializable(typeof(BridgeSshTestRequest))]
+[JsonSerializable(typeof(BridgeSshTestResponseDto))]
 [JsonSerializable(typeof(JsonObject))]
 [JsonSerializable(typeof(JsonNode))]
 [JsonSerializable(typeof(JsonElement))]

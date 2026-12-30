@@ -22,18 +22,22 @@ public sealed class PersistBuildRevisionOperation(
             var fullLog = bag.LogBuffer.ToString();
 
             var existing = await revisions.GetAsync(cfg.WorkspaceId, context.CancellationToken);
+            var effectiveCfg = cfg.Git is null && existing?.LastAppliedConfig?.Git is not null
+                ? cfg with { Git = existing.LastAppliedConfig.Git }
+                : cfg;
+
             bag.SavedRevision = await revisions.SaveAsync(new SandboxRevisionRecord(
-                WorkspaceId: cfg.WorkspaceId,
-                WorkspaceName: cfg.WorkspaceName,
-                AppliedConfigVersion: cfg.ConfigVersion,
-                AiFacet: cfg.AiFacet,
-                TerminalPort: cfg.TerminalPort,
+                WorkspaceId: effectiveCfg.WorkspaceId,
+                WorkspaceName: effectiveCfg.WorkspaceName,
+                AppliedConfigVersion: effectiveCfg.ConfigVersion,
+                AiFacet: effectiveCfg.AiFacet,
+                TerminalPort: effectiveCfg.TerminalPort,
                 ContainerName: bag.ContainerName,
                 ImageTag: bag.FacetImageTag,
                 LastBuiltAtUtc: DateTime.UtcNow,
                 LastStartedAtUtc: existing?.LastStartedAtUtc,
-                LastAppliedConfig: cfg,
-                BridgeAdminToken: existing?.BridgeAdminToken ?? runtimeState.GetBridgeAdminToken(cfg.WorkspaceId),
+                LastAppliedConfig: effectiveCfg,
+                BridgeAdminToken: existing?.BridgeAdminToken ?? runtimeState.GetBridgeAdminToken(effectiveCfg.WorkspaceId),
                 LastLog: fullLog), context.CancellationToken);
 
             runtimeState.SetLastLog(cfg.WorkspaceId, fullLog);

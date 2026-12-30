@@ -23,7 +23,8 @@ public sealed class SandboxManagerService(
     ISandboxSignalStore signalStore,
     IPipeline<BuildSandboxBag> buildPipeline,
     IPipeline<StartSandboxBag> startPipeline,
-    IPipeline<RebuildSandboxBag> rebuildPipeline)
+    IPipeline<RebuildSandboxBag> rebuildPipeline,
+    ISandboxSshKeyRepository? sshKeys = null)
 {
     public LunaResult<IReadOnlyList<AiFacetDescriptorDto>> ListFacets()
     {
@@ -167,6 +168,10 @@ public sealed class SandboxManagerService(
         signalStore.ClearWorkspace(normalizedId);
         await sessions.DeleteWorkspaceSessionsAsync(normalizedId, ct);
         await worktrees.DeleteWorkspaceWorktreesAsync(normalizedId, ct);
+        if (sshKeys is not null)
+        {
+            await sshKeys.DeleteAsync(normalizedId, ct);
+        }
         runtimeState.RemoveBridgeAdminToken(normalizedId);
         // Intentionally removes only the container (never the named Docker worktrees volume luna-worktrees-<wsId>)
         await docker.RunAsync(["rm", "-f", SandboxHelpers.GetContainerName(normalizedId)], null, ct);
@@ -264,6 +269,7 @@ public sealed class SandboxManagerService(
 
         var fsSupported = false;
         var worktreesSupported = false;
+        var gitOpsSupported = false;
         string? bridgeVersion = null;
         string? worktreesDir = null;
         var bridgeUpgradeRequired = false;
@@ -275,9 +281,11 @@ public sealed class SandboxManagerService(
             {
                 fsSupported = health.FsSupported;
                 worktreesSupported = health.WorktreesSupported;
+                gitOpsSupported = health.GitOpsSupported;
                 bridgeVersion = health.BridgeVersion;
                 worktreesDir = health.WorktreesDir;
-                bridgeUpgradeRequired = health.Ok && (!health.FsSupported || !health.WorktreesSupported);
+                bridgeUpgradeRequired = health.Ok
+                    && (!health.FsSupported || !health.WorktreesSupported || !health.GitOpsSupported);
             }
         }
 
@@ -298,7 +306,8 @@ public sealed class SandboxManagerService(
             WorktreesSupported: worktreesSupported,
             BridgeVersion: bridgeVersion,
             BridgeUpgradeRequired: bridgeUpgradeRequired,
-            WorktreesDir: worktreesDir);
+            WorktreesDir: worktreesDir,
+            GitOpsSupported: gitOpsSupported);
     }
 
     private async Task<(string State, int? RunningConfigVersion)> InspectContainerAsync(string containerName, CancellationToken ct)
